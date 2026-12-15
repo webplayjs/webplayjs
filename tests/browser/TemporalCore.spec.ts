@@ -119,6 +119,7 @@ test.describe("TemporalCore", () => {
 						scheduler.schedule(
 							(): void => {
 								order.push("low");
+								resolve();
 							},
 							0,
 							-10
@@ -131,7 +132,9 @@ test.describe("TemporalCore", () => {
 							0,
 							10
 						);
+					});
 
+					await new Promise<void>((resolve): void => {
 						scheduler.schedule((...[, deltaTime]): void => {
 							order.push("delayed");
 							elapsedTime = deltaTime;
