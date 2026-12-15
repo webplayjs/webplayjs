@@ -17,7 +17,7 @@ export default defineConfig(
 	},
 
 	{
-		files: ["src/**/*.ts", "tests/**/*.ts", "vite.config.ts"],
+		files: ["src/**/*.ts", "tests/**/*.ts", "vite.config.ts", "playwright.config.ts"],
 		extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
 		languageOptions: {
 			parserOptions: {
