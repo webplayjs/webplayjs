@@ -56,7 +56,8 @@
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage",
 		"check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build",
-		"prepare": "husky"
+		"prepare": "husky",
+		"bench": "vitest bench --run"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.3.0",
