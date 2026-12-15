@@ -57,12 +57,16 @@
 		"test:coverage": "vitest run --coverage",
 		"check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build",
 		"prepare": "husky",
-		"bench": "vitest bench --run"
+		"bench": "vitest bench --run",
+		"test:browser": "playwright test",
+		"test:browser:headed": "playwright test --headed",
+		"test:browser:report": "playwright show-report"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.3.0",
 		"@commitlint/config-conventional": "^21.3.0",
 		"@eslint/js": "^10.0.1",
+		"@playwright/test": "^1.66.0",
 		"@types/node": "^24.19.5",
 		"@vitest/coverage-v8": "^5.1.2",
 		"eslint": "^10.17.0",
