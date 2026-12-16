@@ -1,4 +1,5 @@
 import { Clock } from "@/core/Clock";
+import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
 import { BrowserSchedulerEnvironment } from "@/environments/BrowserSchedulerEnvironment";
 
@@ -8,6 +9,7 @@ declare global {
 			clockClass: typeof Clock;
 			schedulerClass: typeof Scheduler;
 			environmentClass: typeof BrowserSchedulerEnvironment;
+			eventEmitterClass: typeof EventEmitter;
 		};
 	}
 }
@@ -15,7 +17,8 @@ declare global {
 window.temporalCore = {
 	clockClass: Clock,
 	schedulerClass: Scheduler,
-	environmentClass: BrowserSchedulerEnvironment
+	environmentClass: BrowserSchedulerEnvironment,
+	eventEmitterClass: EventEmitter
 };
 
 document.documentElement.dataset.ready = "true";
