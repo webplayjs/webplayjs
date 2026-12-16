@@ -124,7 +124,9 @@ export class Scheduler {
 		interval: number = DEFAULT_INTERVAL,
 		priority: number = DEFAULT_PRIORITY
 	): number {
-		return this.register(callback, interval, interval, priority);
+		const delay: number = interval;
+
+		return this.register(callback, interval, delay, priority);
 	}
 
 	/**
