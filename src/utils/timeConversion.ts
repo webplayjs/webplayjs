@@ -119,6 +119,8 @@ const parseTimeString = (value: string): number => {
 /**
  * Validates a time value already expressed in milliseconds.
  *
+ * @param value - The temporal value to validate.
+ * @returns The validated temporal value in milliseconds.
  * @throws {TypeError} If the value is not a number.
  * @throws {RangeError} If the value is not finite.
  */
@@ -137,6 +139,8 @@ export const normalizeMillis = (value: unknown): number => {
 /**
  * Converts a time value expressed in seconds or a supported textual format into milliseconds.
  *
+ * @param value - The numeric or textual representation of time.
+ * @returns The equivalent temporal value in milliseconds.
  * @throws {TypeError} If the value is neither a number nor a string.
  * @throws {RangeError} If the value is invalid or not finite.
  */
@@ -151,3 +155,11 @@ export const toMillis = (value: unknown): number => {
 
 	throw new TypeError("Time must be a number or string.");
 };
+
+/**
+ * Converts milliseconds into seconds.
+ *
+ * @param value - The temporal value in milliseconds.
+ * @returns The equivalent temporal value in seconds.
+ */
+export const toSeconds = (value: number): number => value / MILLISECONDS_PER_SECOND;
