@@ -436,4 +436,219 @@ describe("Playable", (): void => {
 			expect(scheduler.size).toBe(0);
 		});
 	});
+
+	describe("reverse", (): void => {
+		it("starts reverse playback from the final position", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext();
+
+			playable.reverse();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(5);
+			expect(scheduler.size).toBe(1);
+		});
+
+		it("decreases the effective playback position", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(4);
+		});
+
+		it("finishes naturally at the initial position", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 5000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(0);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("restarts finished reverse playback from the final position", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 5000);
+
+			playable.reverse();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("preserves the position when switching from forward playback", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			advance(environment, 3000);
+
+			playable.reverse();
+
+			expect(playable.currentTime).toBe(3);
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(scheduler.size).toBe(1);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("preserves the position when switching to forward playback", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 2000);
+
+			playable.play();
+
+			expect(playable.currentTime).toBe(3);
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(scheduler.size).toBe(1);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(4);
+		});
+
+		it("does not restart an active reverse playback", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+
+			playable.reverse();
+
+			expect(playable.currentTime).toBe(4);
+			expect(scheduler.size).toBe(1);
+		});
+
+		it("resumes paused reverse playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+			playable.pause();
+
+			environment.advanceTime(3000);
+
+			playable.reverse();
+			advance(environment, 500);
+
+			expect(playable.currentTime).toBe(3.5);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("supports changing direction while paused", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			advance(environment, 3000);
+			playable.pause();
+
+			playable.reverse();
+			advance(environment, 1000);
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("does not emit a new play event when changing an active direction", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			let calls: number = 0;
+
+			playable.on("play", (): void => {
+				calls++;
+			});
+
+			playable.play();
+			advance(environment, 2000);
+			playable.reverse();
+			playable.play();
+
+			expect(calls).toBe(1);
+		});
+
+		it("finishes reverse playback immediately at the initial position", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			playable.finish();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("supports independent reverse playback", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.reverse({ independent: true });
+
+			expect(playable.isIndependent).toBe(true);
+		});
+
+		it("resets independence when reverse is called without options", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.reverse({ independent: true });
+			playable.reverse();
+
+			expect(playable.isIndependent).toBe(false);
+		});
+
+		it("preserves the effective position when duration increases", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+
+			playable.duration = 10;
+
+			expect(playable.currentTime).toBe(4);
+			expect(playable.state).toBe(PlaybackState.Playing);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("clamps the effective position when duration decreases", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+
+			playable.duration = 2;
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("preserves the initial position of a finished reverse playback", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			playable.finish();
+
+			playable.duration = 10;
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("finishes an empty reverse playable immediately", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext(0);
+
+			playable.reverse();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+	});
 });
