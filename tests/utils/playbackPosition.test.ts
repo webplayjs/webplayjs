@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { LoopMode } from "@/types/LoopMode";
-import { getTotalDuration, normalizeIterations, resolvePlaybackPosition } from "@/utils/playbackPosition";
+import {
+	getPlaybackDuration,
+	normalizeIterations,
+	normalizeLoopMode,
+	resolvePlaybackPosition
+} from "@/utils/playbackPosition";
 
 const DURATION: number = 5000;
 
@@ -47,47 +52,47 @@ describe("playbackPosition", (): void => {
 		});
 	});
 
-	describe("getTotalDuration", (): void => {
+	describe("getPlaybackDuration", (): void => {
 		it("calculates finite playback duration", (): void => {
-			const result: number = getTotalDuration(DURATION, 3);
+			const result: number = getPlaybackDuration(DURATION, 3);
 
 			expect(result).toBe(15000);
 		});
 
 		it("returns infinite duration for infinite iterations", (): void => {
-			const result: number = getTotalDuration(DURATION, Infinity);
+			const result: number = getPlaybackDuration(DURATION, Infinity);
 
 			expect(result).toBe(Infinity);
 		});
 
 		it("preserves fractional duration", (): void => {
-			const result: number = getTotalDuration(0.125, 3);
+			const result: number = getPlaybackDuration(0.125, 3);
 
 			expect(result).toBe(0.375);
 		});
 
 		it("returns zero for an empty finite playback", (): void => {
-			const result: number = getTotalDuration(0, 3);
+			const result: number = getPlaybackDuration(0, 3);
 
 			expect(result).toBe(0);
 		});
 
 		it("returns zero for an empty infinite playback", (): void => {
-			const result: number = getTotalDuration(0, Infinity);
+			const result: number = getPlaybackDuration(0, Infinity);
 
 			expect(result).toBe(0);
 		});
 
 		it.each([-1, NaN, Infinity, -Infinity])("rejects invalid durations %s", (duration): void => {
-			expect(() => getTotalDuration(duration, 1)).toThrow(RangeError);
+			expect(() => getPlaybackDuration(duration, 1)).toThrow(RangeError);
 		});
 
 		it("rejects invalid iterations", (): void => {
-			expect(() => getTotalDuration(DURATION, 0)).toThrow(RangeError);
+			expect(() => getPlaybackDuration(DURATION, 0)).toThrow(RangeError);
 		});
 
 		it("rejects finite duration overflow", (): void => {
-			expect(() => getTotalDuration(Number.MAX_VALUE, 2)).toThrow(RangeError);
+			expect(() => getPlaybackDuration(Number.MAX_VALUE, 2)).toThrow(RangeError);
 		});
 	});
 
@@ -131,6 +136,19 @@ describe("playbackPosition", (): void => {
 			expect(() => {
 				resolvePlaybackPosition(elapsedTime, DURATION, 1, "normal");
 			}).toThrow(RangeError);
+		});
+	});
+	describe("normalizeLoopMode", (): void => {
+		it.each(["normal", "reverse", "pingPong"])("accepts supported mode %s", (mode): void => {
+			expect(normalizeLoopMode(mode)).toBe(mode);
+		});
+
+		it.each(["", "alternate", "unknown"])("rejects unsupported mode %s", (mode): void => {
+			expect(() => normalizeLoopMode(mode)).toThrow(RangeError);
+		});
+
+		it.each([null, undefined, 1, true, {}])("rejects non-string modes", (mode): void => {
+			expect(() => normalizeLoopMode(mode)).toThrow(TypeError);
 		});
 	});
 });

@@ -5,5 +5,5 @@ export interface PlayableEvents {
 	play: [];
 	pause: [];
 	finish: [];
-	durationChange: [duration: number, totalDuration: number];
+	durationChange: [duration: number, playbackDuration: number];
 }

@@ -49,7 +49,7 @@ describe("Playable", (): void => {
 			expect(playable.state).toBe(PlaybackState.Stopped);
 			expect(playable.currentTime).toBe(0);
 			expect(playable.duration).toBe(0);
-			expect(playable.totalDuration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
 			expect(playable.isIndependent).toBe(false);
 		});
 
@@ -57,7 +57,7 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext("1m 30s");
 
 			expect(playable.duration).toBe(90);
-			expect(playable.totalDuration).toBe(90);
+			expect(playable.playbackDuration).toBe(90);
 		});
 
 		it("rejects negative durations", (): void => {
@@ -282,7 +282,7 @@ describe("Playable", (): void => {
 			playable.duration = "10s";
 
 			expect(playable.duration).toBe(10);
-			expect(playable.totalDuration).toBe(10);
+			expect(playable.playbackDuration).toBe(10);
 			expect(playable.state).toBe(PlaybackState.Stopped);
 		});
 
@@ -341,8 +341,8 @@ describe("Playable", (): void => {
 
 			const durations: [number, number][] = [];
 
-			playable.on("durationChange", (duration, totalDuration): void => {
-				durations.push([duration, totalDuration]);
+			playable.on("durationChange", (duration, playbackDuration): void => {
+				durations.push([duration, playbackDuration]);
 			});
 
 			playable.duration = 10;
@@ -649,6 +649,347 @@ describe("Playable", (): void => {
 			expect(playable.currentTime).toBe(0);
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(scheduler.size).toBe(0);
+		});
+	});
+	describe("loop", (): void => {
+		it("repeats indefinitely by default", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 12000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.duration).toBe(5);
+			expect(playable.playbackDuration).toBe(Infinity);
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(scheduler.size).toBe(1);
+		});
+
+		it("completes a finite loop at its final position", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 16000);
+
+			expect(playable.currentTime).toBe(5);
+			expect(playable.playbackDuration).toBe(15);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("repeats playback in reverse", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3, mode: "reverse" });
+
+			expect(playable.currentTime).toBe(5);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(4);
+
+			advance(environment, 4000);
+
+			expect(playable.currentTime).toBe(5);
+
+			advance(environment, 10000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("alternates playback direction in ping-pong mode", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3, mode: "pingPong" });
+
+			advance(environment, 5000);
+
+			expect(playable.currentTime).toBe(5);
+
+			advance(environment, 2500);
+
+			expect(playable.currentTime).toBe(2.5);
+
+			advance(environment, 2500);
+
+			expect(playable.currentTime).toBe(0);
+
+			advance(environment, 5000);
+
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("finishes an even ping-pong sequence at the initial position", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 2, mode: "pingPong" });
+			advance(environment, 10000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("preserves iteration progress when resuming an equivalent loop", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 7000);
+			playable.pause();
+
+			environment.advanceTime(10000);
+
+			playable.loop({ iterations: 3 });
+
+			expect(playable.currentTime).toBe(2);
+
+			advance(environment, 8000);
+
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("does not restart an equivalent active loop", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 12000);
+
+			playable.loop();
+
+			expect(playable.currentTime).toBe(2);
+			expect(scheduler.size).toBe(1);
+		});
+
+		it("switches from infinite looping to normal playback", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 12000);
+
+			playable.play();
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.playbackDuration).toBe(5);
+			expect(scheduler.size).toBe(1);
+
+			advance(environment, 3000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("preserves the position when changing the loop configuration", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 2000);
+
+			playable.loop({ iterations: 4, mode: "reverse" });
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.playbackDuration).toBe(20);
+			expect(scheduler.size).toBe(1);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(1);
+		});
+
+		it("supports independent looping", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.loop({ independent: true });
+
+			expect(playable.isIndependent).toBe(true);
+
+			playable.loop();
+
+			expect(playable.isIndependent).toBe(false);
+		});
+
+		it("finishes an infinite loop at the end of its current iteration", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 12000);
+
+			playable.finish();
+
+			expect(playable.currentTime).toBe(5);
+			expect(playable.playbackDuration).toBe(Infinity);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("finishes an infinite reverse loop at zero", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ mode: "reverse" });
+			advance(environment, 2000);
+
+			playable.finish();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("finishes an infinite ping-pong loop in its current direction", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ mode: "pingPong" });
+			advance(environment, 7000);
+
+			playable.finish();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("preserves idempotence when finishing infinite playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			let calls: number = 0;
+
+			playable.on("finish", (): void => {
+				calls++;
+			});
+
+			playable.loop();
+			advance(environment, 12000);
+
+			playable.finish();
+			playable.finish();
+
+			expect(calls).toBe(1);
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("restarts a finished loop", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 7000);
+			playable.finish();
+
+			playable.loop();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("finishes an empty infinite loop immediately", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext(0);
+
+			playable.loop();
+
+			expect(playable.playbackDuration).toBe(0);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("rejects invalid iterations without affecting active playback", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext();
+
+			playable.play();
+
+			expect(() => {
+				playable.loop({ iterations: 0 });
+			}).toThrow(RangeError);
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.playbackDuration).toBe(5);
+			expect(scheduler.size).toBe(1);
+		});
+
+		it("preserves the iteration and position when duration increases", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 12000);
+
+			playable.duration = 7;
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.playbackDuration).toBe(21);
+			expect(playable.state).toBe(PlaybackState.Playing);
+
+			advance(environment, 5000);
+
+			expect(playable.currentTime).toBe(7);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("preserves a paused loop position when duration changes", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 7000);
+			playable.pause();
+
+			playable.duration = 6;
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.playbackDuration).toBe(18);
+			expect(playable.state).toBe(PlaybackState.Paused);
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("continues to the next iteration when a reduced duration reaches its boundary", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 4000);
+
+			playable.duration = 2;
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("notifies changes to playback duration without changing the base duration", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const durations: [number, number][] = [];
+
+			playable.on("durationChange", (duration, playbackDuration): void => {
+				durations.push([duration, playbackDuration]);
+			});
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 1000);
+
+			playable.loop({ iterations: 3, mode: "reverse" });
+			playable.play();
+
+			expect(durations).toEqual([
+				[5, 15],
+				[5, 5]
+			]);
+		});
+
+		it("avoids duplicate duration notifications during reentrant playback events", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			const durations: [number, number][] = [];
+
+			playable.on("durationChange", (duration, playbackDuration): void => {
+				durations.push([duration, playbackDuration]);
+			});
+
+			playable.once("play", (): void => {
+				playable.duration = 10;
+			});
+
+			playable.loop({ iterations: 3 });
+
+			expect(durations).toEqual([[10, 30]]);
 		});
 	});
 });

@@ -10,6 +10,7 @@ const REVERSE_PARITY: number = 1;
 
 const REVERSE_MODE: LoopMode = "reverse";
 const PING_PONG_MODE: LoopMode = "pingPong";
+const NORMAL_MODE: LoopMode = "normal";
 
 const isReverseIteration = (mode: LoopMode, iterationIndex: number): boolean => {
 	return mode === REVERSE_MODE || (mode === PING_PONG_MODE && iterationIndex % DIRECTION_PERIOD === REVERSE_PARITY);
@@ -47,7 +48,7 @@ export const normalizeIterations = (value: unknown): number => {
  * @returns The total playback duration in milliseconds or positive infinity.
  * @throws {RangeError} If the duration or number of iterations is invalid.
  */
-export const getTotalDuration = (duration: number, iterations: number): number => {
+export const getPlaybackDuration = (duration: number, iterations: number): number => {
 	if (!Number.isFinite(duration) || duration < INITIAL_TIME) {
 		throw new RangeError("Invalid playback duration.");
 	}
@@ -62,13 +63,13 @@ export const getTotalDuration = (duration: number, iterations: number): number =
 		return Infinity;
 	}
 
-	const totalDuration: number = duration * normalizedIterations;
+	const playbackDuration: number = duration * normalizedIterations;
 
-	if (!Number.isFinite(totalDuration)) {
+	if (!Number.isFinite(playbackDuration)) {
 		throw new RangeError("Total playback duration exceeds the supported range.");
 	}
 
-	return totalDuration;
+	return playbackDuration;
 };
 
 /**
@@ -91,7 +92,7 @@ export const resolvePlaybackPosition = (
 		throw new RangeError("Invalid elapsed playback time.");
 	}
 
-	const totalDuration: number = getTotalDuration(duration, iterations);
+	const playbackDuration: number = getPlaybackDuration(duration, iterations);
 
 	if (duration === INITIAL_TIME) {
 		return {
@@ -101,7 +102,7 @@ export const resolvePlaybackPosition = (
 		};
 	}
 
-	const isComplete: boolean = elapsedTime >= totalDuration;
+	const isComplete: boolean = elapsedTime >= playbackDuration;
 
 	const iterationIndex: number = isComplete ? iterations - ITERATION_INCREMENT : Math.floor(elapsedTime / duration);
 
@@ -115,4 +116,24 @@ export const resolvePlaybackPosition = (
 		iterationIndex,
 		isReversed
 	};
+};
+
+/**
+ * Validates the directional behavior of repeated playback.
+ *
+ * @param value - The requested playback mode.
+ * @returns The validated playback mode.
+ * @throws {TypeError} If the mode is not a string.
+ * @throws {RangeError} If the mode is unsupported.
+ */
+export const normalizeLoopMode = (value: unknown): LoopMode => {
+	if (typeof value !== "string") {
+		throw new TypeError("Playback mode must be a string.");
+	}
+
+	if (value === NORMAL_MODE || value === REVERSE_MODE || value === PING_PONG_MODE) {
+		return value;
+	}
+
+	throw new RangeError("Unsupported playback mode.");
 };
