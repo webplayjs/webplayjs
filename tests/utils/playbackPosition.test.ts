@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+
+import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
+import type { LoopMode } from "@/types/LoopMode";
+import { getTotalDuration, normalizeIterations, resolvePlaybackPosition } from "@/utils/playbackPosition";
+
+const DURATION: number = 5000;
+
+const POSITION_CASES: [LoopMode, number, number, PlaybackPosition][] = [
+	["normal", 1, 0, { position: 0, iterationIndex: 0, isReversed: false }],
+	["normal", 1, 2500, { position: 2500, iterationIndex: 0, isReversed: false }],
+	["normal", 3, 5000, { position: 0, iterationIndex: 1, isReversed: false }],
+	["normal", Infinity, 12000, { position: 2000, iterationIndex: 2, isReversed: false }],
+	["normal", 3, 15000, { position: 5000, iterationIndex: 2, isReversed: false }],
+	["normal", 3, 20000, { position: 5000, iterationIndex: 2, isReversed: false }],
+	["reverse", 1, 0, { position: 5000, iterationIndex: 0, isReversed: true }],
+	["reverse", 1, 2000, { position: 3000, iterationIndex: 0, isReversed: true }],
+	["reverse", 3, 5000, { position: 5000, iterationIndex: 1, isReversed: true }],
+	["reverse", Infinity, 12000, { position: 3000, iterationIndex: 2, isReversed: true }],
+	["reverse", 3, 15000, { position: 0, iterationIndex: 2, isReversed: true }],
+	["pingPong", 3, 0, { position: 0, iterationIndex: 0, isReversed: false }],
+	["pingPong", 3, 5000, { position: 5000, iterationIndex: 1, isReversed: true }],
+	["pingPong", 3, 7500, { position: 2500, iterationIndex: 1, isReversed: true }],
+	["pingPong", 3, 10000, { position: 0, iterationIndex: 2, isReversed: false }],
+	["pingPong", Infinity, 12000, { position: 2000, iterationIndex: 2, isReversed: false }],
+	["pingPong", 2, 10000, { position: 0, iterationIndex: 1, isReversed: true }],
+	["pingPong", 3, 15000, { position: 5000, iterationIndex: 2, isReversed: false }]
+];
+
+describe("playbackPosition", (): void => {
+	describe("normalizeIterations", (): void => {
+		it.each([1, 2, 10, Number.MAX_SAFE_INTEGER, Infinity])("accepts valid iterations %s", (iterations): void => {
+			const result: number = normalizeIterations(iterations);
+
+			expect(result).toBe(iterations);
+		});
+
+		it.each([0, -1, 1.5, NaN, -Infinity, Number.MAX_SAFE_INTEGER + 1])(
+			"rejects invalid iterations %s",
+			(iterations): void => {
+				expect(() => normalizeIterations(iterations)).toThrow(RangeError);
+			}
+		);
+
+		it.each(["3", null, undefined, true, {}])("rejects non-numeric iterations", (iterations): void => {
+			expect(() => normalizeIterations(iterations)).toThrow(TypeError);
+		});
+	});
+
+	describe("getTotalDuration", (): void => {
+		it("calculates finite playback duration", (): void => {
+			const result: number = getTotalDuration(DURATION, 3);
+
+			expect(result).toBe(15000);
+		});
+
+		it("returns infinite duration for infinite iterations", (): void => {
+			const result: number = getTotalDuration(DURATION, Infinity);
+
+			expect(result).toBe(Infinity);
+		});
+
+		it("preserves fractional duration", (): void => {
+			const result: number = getTotalDuration(0.125, 3);
+
+			expect(result).toBe(0.375);
+		});
+
+		it("returns zero for an empty finite playback", (): void => {
+			const result: number = getTotalDuration(0, 3);
+
+			expect(result).toBe(0);
+		});
+
+		it("returns zero for an empty infinite playback", (): void => {
+			const result: number = getTotalDuration(0, Infinity);
+
+			expect(result).toBe(0);
+		});
+
+		it.each([-1, NaN, Infinity, -Infinity])("rejects invalid durations %s", (duration): void => {
+			expect(() => getTotalDuration(duration, 1)).toThrow(RangeError);
+		});
+
+		it("rejects invalid iterations", (): void => {
+			expect(() => getTotalDuration(DURATION, 0)).toThrow(RangeError);
+		});
+
+		it("rejects finite duration overflow", (): void => {
+			expect(() => getTotalDuration(Number.MAX_VALUE, 2)).toThrow(RangeError);
+		});
+	});
+
+	describe("resolvePlaybackPosition", (): void => {
+		it.each(POSITION_CASES)(
+			"resolves %s playback with %s iterations at %s milliseconds",
+			(mode, iterations, elapsedTime, expected): void => {
+				const result: PlaybackPosition = resolvePlaybackPosition(elapsedTime, DURATION, iterations, mode);
+
+				expect(result).toEqual(expected);
+			}
+		);
+
+		it("resolves an empty playable", (): void => {
+			const result: PlaybackPosition = resolvePlaybackPosition(1000, 0, Infinity, "normal");
+
+			expect(result).toEqual({
+				position: 0,
+				iterationIndex: 0,
+				isReversed: false
+			});
+		});
+
+		it("resolves an empty reverse playable", (): void => {
+			const result: PlaybackPosition = resolvePlaybackPosition(1000, 0, 1, "reverse");
+
+			expect(result).toEqual({
+				position: 0,
+				iterationIndex: 0,
+				isReversed: true
+			});
+		});
+
+		it("preserves fractional playback positions", (): void => {
+			const result: PlaybackPosition = resolvePlaybackPosition(0.125, DURATION, 1, "normal");
+
+			expect(result.position).toBe(0.125);
+		});
+
+		it.each([-1, NaN, Infinity, -Infinity])("rejects invalid elapsed time %s", (elapsedTime): void => {
+			expect(() => {
+				resolvePlaybackPosition(elapsedTime, DURATION, 1, "normal");
+			}).toThrow(RangeError);
+		});
+	});
+});
