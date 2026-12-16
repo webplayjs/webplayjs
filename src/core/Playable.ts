@@ -2,21 +2,32 @@ import { Clock } from "@/core/Clock";
 import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
 import { PlaybackState } from "@/enums/PlaybackState";
+import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
 import type { PlayableOptions } from "@/interfaces/PlayableOptions";
+import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
-import { resolvePlaybackPosition } from "@/utils/playbackPosition";
+import {
+	getPlaybackDuration,
+	normalizeIterations,
+	normalizeLoopMode,
+	resolvePlaybackPosition
+} from "@/utils/playbackPosition";
 import { toMillis, toSeconds } from "@/utils/timeConversion";
 
 const INITIAL_TIME: number = 0;
 const DEFAULT_DURATION: number = 0;
 const DEFAULT_INDEPENDENT: boolean = false;
 const SINGLE_ITERATION: number = 1;
+const DEFAULT_LOOP_ITERATIONS: number = Infinity;
+const FIRST_ITERATION: number = 0;
+const ITERATION_INCREMENT: number = 1;
+
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
 
@@ -43,6 +54,11 @@ export class Playable {
 		const { duration = DEFAULT_DURATION, scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
 
 		this.durationTime = parseDuration(duration);
+		this.playbackDurationTime = this.durationTime;
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
 		this.scheduler = scheduler;
 		this.clock = new Clock(timeSource);
 	}
@@ -55,7 +71,7 @@ export class Playable {
 	}
 
 	/**
-	 * Returns the current playback position in seconds.
+	 * Returns the effective playback position in seconds.
 	 */
 	public get currentTime(): number {
 		return toSeconds(this.positionMillis);
@@ -69,14 +85,12 @@ export class Playable {
 	}
 
 	/**
-	 * Updates the duration without restarting playback.
-	 *
-	 * The current position is preserved whenever possible and clamped
-	 * when it exceeds the new duration.
+	 * Updates the duration while preserving the effective playback position
+	 * and current iteration whenever possible.
 	 *
 	 * @param value - The new duration in seconds or a supported textual format.
 	 * @throws {TypeError} If the value has an unsupported type.
-	 * @throws {RangeError} If the duration is invalid, negative or not finite.
+	 * @throws {RangeError} If the duration is invalid or exceeds the supported range.
 	 */
 	public set duration(value: TimeValue) {
 		const milliseconds: number = parseDuration(value);
@@ -85,24 +99,33 @@ export class Playable {
 			return;
 		}
 
-		const previousPosition: number = this.positionMillis;
+		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
+		const previousPosition: PlaybackPosition = this.playbackPosition;
 
 		this.durationTime = milliseconds;
+		this.playbackDurationTime = playbackDuration;
 
-		const position: number = Math.min(previousPosition, this.durationTime);
+		const position: PlaybackPosition = {
+			...previousPosition,
+			position: Math.min(previousPosition.position, this.durationTime)
+		};
 
-		this.clock.seek(this.getElapsedTimeForPosition(position, this.playbackMode));
+		this.clock.seek(Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime));
 
-		this.events.emit("durationChange", this.duration, this.totalDuration);
+		if (this.restingPosition !== null) {
+			this.restingPosition = position;
+		}
 
+		this.notifyDurationChange();
 		this.update();
 	}
 
 	/**
-	 * Returns the total playback duration in seconds.
+	 * Returns the duration of the configured playback in seconds,
+	 * including all iterations.
 	 */
-	public get totalDuration(): number {
-		return this.duration;
+	public get playbackDuration(): number {
+		return toSeconds(this.playbackDurationTime);
 	}
 
 	/**
@@ -120,7 +143,7 @@ export class Playable {
 	 * @param options - The options applied to the requested playback.
 	 */
 	public play(options: PlayOptions = {}): void {
-		this.startPlayback(NORMAL_MODE, options);
+		this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, options);
 	}
 
 	/**
@@ -131,11 +154,30 @@ export class Playable {
 	 * @param options - The options applied to the requested playback.
 	 */
 	public reverse(options: PlayOptions = {}): void {
-		this.startPlayback(REVERSE_MODE, options);
+		this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, options);
 	}
 
 	/**
-	 * Suspends playback while preserving its current position.
+	 * Starts or resumes repeated playback.
+	 *
+	 * An equivalent playback configuration preserves the current iteration.
+	 * Changing the configuration starts a new sequence of iterations while
+	 * preserving the effective timeline position.
+	 *
+	 * @param options - The options defining the repeated playback.
+	 * @throws {TypeError} If a playback option has an unsupported type.
+	 * @throws {RangeError} If the mode, number of iterations or playback duration is invalid.
+	 */
+	public loop(options: LoopOptions = {}): void {
+		const iterations: number = normalizeIterations(options.iterations ?? DEFAULT_LOOP_ITERATIONS);
+
+		const mode: LoopMode = normalizeLoopMode(options.mode ?? NORMAL_MODE);
+
+		this.startPlayback(mode, iterations, options);
+	}
+
+	/**
+	 * Suspends playback while preserving its current position and iteration.
 	 */
 	public pause(): void {
 		if (this.playbackState !== PlaybackState.Playing) {
@@ -143,7 +185,10 @@ export class Playable {
 		}
 
 		this.clock.pause();
-		this.clock.seek(Math.min(this.clock.currentTime, this.durationTime));
+
+		this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
+
+		this.restingPosition = this.playbackPosition;
 
 		this.cancelUpdate();
 
@@ -154,14 +199,30 @@ export class Playable {
 
 	/**
 	 * Completes playback immediately at its final position.
+	 *
+	 * Infinite playback completes at the end of its current iteration.
 	 */
 	public finish(): void {
-		if (this.playbackState === PlaybackState.Finished && this.clock.currentTime === this.durationTime) {
+		const finalIterations: number =
+			this.iterations === Infinity ? this.playbackPosition.iterationIndex + ITERATION_INCREMENT : this.iterations;
+
+		const finalTime: number = getPlaybackDuration(this.durationTime, finalIterations);
+
+		if (this.playbackState === PlaybackState.Finished && this.clock.currentTime === finalTime) {
 			return;
 		}
 
+		const finalPosition: PlaybackPosition = resolvePlaybackPosition(
+			finalTime,
+			this.durationTime,
+			finalIterations,
+			this.playbackMode
+		);
+
 		this.clock.pause();
-		this.clock.seek(this.durationTime);
+		this.clock.seek(finalTime);
+
+		this.restingPosition = finalPosition;
 
 		this.cancelUpdate();
 
@@ -202,18 +263,94 @@ export class Playable {
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 
 	private playbackState: PlaybackState = PlaybackState.Stopped;
-	private independent: boolean = DEFAULT_INDEPENDENT;
-	private durationTime: number;
-	private subscriptionId: number | null = null;
 	private playbackMode: LoopMode = NORMAL_MODE;
+	private independent: boolean = DEFAULT_INDEPENDENT;
+	private iterations: number = SINGLE_ITERATION;
+
+	private durationTime: number;
+	private playbackDurationTime: number;
+	private notifiedDurationTime: number;
+	private notifiedPlaybackDurationTime: number;
+
+	private restingPosition: PlaybackPosition | null = null;
+	private subscriptionId: number | null = null;
 
 	private get positionMillis(): number {
-		return resolvePlaybackPosition(this.clock.currentTime, this.durationTime, SINGLE_ITERATION, this.playbackMode)
-			.position;
+		return this.playbackPosition.position;
+	}
+
+	private get playbackPosition(): PlaybackPosition {
+		return (
+			this.restingPosition ??
+			resolvePlaybackPosition(this.clock.currentTime, this.durationTime, this.iterations, this.playbackMode)
+		);
+	}
+
+	private getElapsedTimeForPosition(position: PlaybackPosition): number {
+		const iterationTime: number = position.isReversed ? this.durationTime - position.position : position.position;
+
+		return position.iterationIndex * this.durationTime + iterationTime;
+	}
+
+	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
+		const playbackDuration: number = getPlaybackDuration(this.durationTime, iterations);
+
+		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
+
+		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
+
+		if (this.playbackState === PlaybackState.Playing && !configurationChanged) {
+			return;
+		}
+
+		if (this.playbackState === PlaybackState.Stopped || this.playbackState === PlaybackState.Finished) {
+			this.clock.reset();
+		} else if (configurationChanged) {
+			this.clock.seek(
+				this.getElapsedTimeForPosition({
+					position: this.positionMillis,
+					iterationIndex: FIRST_ITERATION,
+					isReversed: mode === REVERSE_MODE
+				})
+			);
+		}
+
+		this.playbackMode = mode;
+		this.iterations = iterations;
+		this.playbackDurationTime = playbackDuration;
+		this.restingPosition = null;
+
+		if (this.playbackState !== PlaybackState.Playing) {
+			this.subscriptionId = this.scheduler.subscribe((): void => {
+				this.update();
+			});
+
+			this.clock.start();
+			this.playbackState = PlaybackState.Playing;
+
+			this.events.emit("play");
+		}
+
+		this.notifyDurationChange();
+		this.update();
+	}
+
+	private notifyDurationChange(): void {
+		if (
+			this.notifiedDurationTime === this.durationTime &&
+			this.notifiedPlaybackDurationTime === this.playbackDurationTime
+		) {
+			return;
+		}
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
+		this.events.emit("durationChange", this.duration, this.playbackDuration);
 	}
 
 	private update(): void {
-		if (this.playbackState === PlaybackState.Playing && this.clock.currentTime >= this.durationTime) {
+		if (this.playbackState === PlaybackState.Playing && this.clock.currentTime >= this.playbackDurationTime) {
 			this.finish();
 		}
 	}
@@ -225,41 +362,5 @@ export class Playable {
 
 		this.scheduler.cancel(this.subscriptionId);
 		this.subscriptionId = null;
-	}
-
-	private getElapsedTimeForPosition(position: number, mode: LoopMode): number {
-		return mode === REVERSE_MODE ? this.durationTime - position : position;
-	}
-
-	private startPlayback(mode: LoopMode, options: PlayOptions): void {
-		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
-
-		if (this.playbackState === PlaybackState.Playing && this.playbackMode === mode) {
-			return;
-		}
-
-		if (this.playbackState === PlaybackState.Stopped || this.playbackState === PlaybackState.Finished) {
-			this.clock.reset();
-		} else if (this.playbackMode !== mode) {
-			this.clock.seek(this.getElapsedTimeForPosition(this.positionMillis, mode));
-		}
-
-		this.playbackMode = mode;
-
-		if (this.playbackState === PlaybackState.Playing) {
-			this.update();
-			return;
-		}
-
-		this.subscriptionId = this.scheduler.subscribe((): void => {
-			this.update();
-		});
-
-		this.clock.start();
-		this.playbackState = PlaybackState.Playing;
-
-		this.events.emit("play");
-
-		this.update();
 	}
 }
