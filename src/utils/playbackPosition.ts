@@ -137,3 +137,26 @@ export const normalizeLoopMode = (value: unknown): LoopMode => {
 
 	throw new RangeError("Unsupported playback mode.");
 };
+
+/**
+ * Resolves a timeline position independently of the playback direction.
+ *
+ * @param time - The requested timeline position in milliseconds.
+ * @param duration - The duration of a single iteration in milliseconds.
+ * @param iterations - The number of playback iterations.
+ * @param mode - The playback loop mode.
+ * @returns The resolved position and its corresponding playback direction.
+ */
+export const resolveSeekPosition = (
+	time: number,
+	duration: number,
+	iterations: number,
+	mode: LoopMode
+): PlaybackPosition => {
+	const position: PlaybackPosition = resolvePlaybackPosition(time, duration, iterations, NORMAL_MODE);
+
+	return {
+		...position,
+		isReversed: isReverseIteration(mode, position.iterationIndex)
+	};
+};

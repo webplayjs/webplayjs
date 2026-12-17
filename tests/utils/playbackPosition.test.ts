@@ -6,7 +6,8 @@ import {
 	getPlaybackDuration,
 	normalizeIterations,
 	normalizeLoopMode,
-	resolvePlaybackPosition
+	resolvePlaybackPosition,
+	resolveSeekPosition
 } from "@/utils/playbackPosition";
 
 const DURATION: number = 5000;
@@ -149,6 +150,48 @@ describe("playbackPosition", (): void => {
 
 		it.each([null, undefined, 1, true, {}])("rejects non-string modes", (mode): void => {
 			expect(() => normalizeLoopMode(mode)).toThrow(TypeError);
+		});
+	});
+
+	describe("resolveSeekPosition", (): void => {
+		it("resolves a normal timeline position", (): void => {
+			const position: PlaybackPosition = resolveSeekPosition(2000, 5000, 1, "normal");
+
+			expect(position).toEqual({
+				position: 2000,
+				iterationIndex: 0,
+				isReversed: false
+			});
+		});
+
+		it("preserves the requested position during reverse playback", (): void => {
+			const position: PlaybackPosition = resolveSeekPosition(2000, 5000, 1, "reverse");
+
+			expect(position).toEqual({
+				position: 2000,
+				iterationIndex: 0,
+				isReversed: true
+			});
+		});
+
+		it("resolves a position within a reversed ping-pong iteration", (): void => {
+			const position: PlaybackPosition = resolveSeekPosition(7000, 5000, 3, "pingPong");
+
+			expect(position).toEqual({
+				position: 2000,
+				iterationIndex: 1,
+				isReversed: true
+			});
+		});
+
+		it("resolves a position within an infinite loop", (): void => {
+			const position: PlaybackPosition = resolveSeekPosition(12000, 5000, Infinity, "normal");
+
+			expect(position).toEqual({
+				position: 2000,
+				iterationIndex: 2,
+				isReversed: false
+			});
 		});
 	});
 });

@@ -992,4 +992,312 @@ describe("Playable", (): void => {
 			expect(durations).toEqual([[10, 30]]);
 		});
 	});
+
+	describe("seek", (): void => {
+		it("seeks to a position while stopped", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek(2);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Paused);
+		});
+
+		it("supports string time values", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek("2s");
+
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("restores the stopped state when seeking to zero", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek(2);
+			playable.seek(0);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("preserves the playing state", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			playable.seek(2);
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(3);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("preserves the paused state", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			playable.pause();
+			playable.seek(2);
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Paused);
+		});
+
+		it("allows seeking after playback finishes", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.finish();
+			playable.seek(2);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Paused);
+		});
+
+		it("clamps negative positions to zero", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek(-2);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("clamps positions beyond the playback duration", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek(10);
+
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("finishes active playback when seeking to its endpoint", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext();
+
+			playable.play();
+			playable.seek(5);
+
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("emits the requested and previous positions", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+			const events: [number, number, boolean][] = [];
+
+			playable.on("seek", (position, previousPosition, clamped): void => {
+				events.push([position, previousPosition, clamped]);
+			});
+
+			playable.seek(2);
+			playable.seek(10);
+			playable.seek(-1);
+
+			expect(events).toEqual([
+				[2, 0, false],
+				[5, 2, true],
+				[0, 5, true]
+			]);
+		});
+
+		it("rejects invalid time values without changing the position", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seek(2);
+
+			expect(() => playable.seek("invalid")).toThrow();
+			expect(playable.currentTime).toBe(2);
+		});
+	});
+
+	describe("reverse seeking", (): void => {
+		it("preserves timeline coordinates during reverse playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			playable.seek(2);
+
+			expect(playable.currentTime).toBe(2);
+
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(1);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+
+		it("continues reverse playback after seeking to the duration", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			playable.seek(5);
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(4);
+		});
+
+		it("finishes reverse playback when seeking to zero", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			playable.seek(0);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+	});
+
+	describe("seekMillis", (): void => {
+		it("supports millisecond positions", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seekMillis(2500);
+
+			expect(playable.currentTime).toBe(2.5);
+		});
+
+		it("preserves fractional millisecond precision", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.seekMillis(1250.5);
+
+			expect(playable.currentTime).toBe(1.2505);
+		});
+
+		it("rejects non-finite positions", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			expect(() => playable.seekMillis(NaN)).toThrow(RangeError);
+			expect(() => playable.seekMillis(Infinity)).toThrow(RangeError);
+			expect(() => playable.seekMillis(-Infinity)).toThrow(RangeError);
+		});
+	});
+
+	describe("stop", (): void => {
+		it("stops active playback and resets the timeline", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			advance(environment, 2000);
+			playable.stop();
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("stops paused playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			advance(environment, 2000);
+			playable.pause();
+			playable.stop();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("restores the initial position after playback finishes", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.finish();
+			playable.stop();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("restores the initial position during reverse playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.reverse();
+			advance(environment, 1000);
+			playable.stop();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("stops an infinite loop", (): void => {
+			const { playable, scheduler, environment }: PlayableTestContext = createContext();
+
+			playable.loop();
+			advance(environment, 12000);
+			playable.stop();
+
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("emits only the stop event", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+			const events: string[] = [];
+
+			playable.on("pause", (): void => {
+				events.push("pause");
+			});
+
+			playable.on("seek", (): void => {
+				events.push("seek");
+			});
+
+			playable.on("finish", (): void => {
+				events.push("finish");
+			});
+
+			playable.on("stop", (): void => {
+				events.push("stop");
+			});
+
+			playable.play();
+			playable.stop();
+
+			expect(events).toEqual(["stop"]);
+		});
+
+		it("exposes the stopped state before emitting the event", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext();
+
+			playable.on("stop", (): void => {
+				expect(playable.state).toBe(PlaybackState.Stopped);
+				expect(playable.currentTime).toBe(0);
+				expect(scheduler.size).toBe(0);
+			});
+
+			playable.play();
+			playable.stop();
+		});
+
+		it("does not emit events when already stopped", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+			const events: string[] = [];
+
+			playable.on("stop", (): void => {
+				events.push("stop");
+			});
+
+			playable.stop();
+			playable.play();
+			playable.stop();
+			playable.stop();
+
+			expect(events).toEqual(["stop"]);
+		});
+
+		it("allows playback to restart after stopping", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			playable.play();
+			advance(environment, 2000);
+			playable.stop();
+			playable.play();
+			advance(environment, 1000);
+
+			expect(playable.currentTime).toBe(1);
+			expect(playable.state).toBe(PlaybackState.Playing);
+		});
+	});
 });
