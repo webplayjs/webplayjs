@@ -16,9 +16,10 @@ import {
 	getPlaybackDuration,
 	normalizeIterations,
 	normalizeLoopMode,
-	resolvePlaybackPosition
+	resolvePlaybackPosition,
+	resolveSeekPosition
 } from "@/utils/playbackPosition";
-import { toMillis, toSeconds } from "@/utils/timeConversion";
+import { normalizeMillis, toMillis, toSeconds } from "@/utils/timeConversion";
 
 const INITIAL_TIME: number = 0;
 const DEFAULT_DURATION: number = 0;
@@ -85,12 +86,9 @@ export class Playable {
 	}
 
 	/**
-	 * Updates the duration while preserving the effective playback position
-	 * and current iteration whenever possible.
+	 * Changes the duration of a single playback iteration.
 	 *
-	 * @param value - The new duration in seconds or a supported textual format.
-	 * @throws {TypeError} If the value has an unsupported type.
-	 * @throws {RangeError} If the duration is invalid or exceeds the supported range.
+	 * @param value - The new duration.
 	 */
 	public set duration(value: TimeValue) {
 		const milliseconds: number = parseDuration(value);
@@ -110,11 +108,13 @@ export class Playable {
 			position: Math.min(previousPosition.position, this.durationTime)
 		};
 
-		this.clock.seek(Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime));
+		const elapsedTime: number =
+			this.playbackState === PlaybackState.Stopped
+				? INITIAL_TIME
+				: Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
 
-		if (this.restingPosition !== null) {
-			this.restingPosition = position;
-		}
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
 
 		this.notifyDurationChange();
 		this.update();
@@ -177,24 +177,30 @@ export class Playable {
 	}
 
 	/**
-	 * Suspends playback while preserving its current position and iteration.
+	 * Pauses playback and preserves the current timeline position.
+	 *
+	 * Has no effect if the playable is not playing.
 	 */
 	public pause(): void {
-		if (this.playbackState !== PlaybackState.Playing) {
+		if (this.pausePlayback()) {
+			this.events.emit("pause");
+		}
+	}
+
+	/**
+	 * Stops playback and restores the initial timeline position.
+	 *
+	 * Has no effect if the playable is already stopped.
+	 */
+	public stop(): void {
+		if (this.playbackState === PlaybackState.Stopped) {
 			return;
 		}
 
-		this.clock.pause();
+		this.pausePlayback();
+		this.seekPlayback(INITIAL_TIME);
 
-		this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
-
-		this.restingPosition = this.playbackPosition;
-
-		this.cancelUpdate();
-
-		this.playbackState = PlaybackState.Paused;
-
-		this.events.emit("pause");
+		this.events.emit("stop");
 	}
 
 	/**
@@ -222,13 +228,49 @@ export class Playable {
 		this.clock.pause();
 		this.clock.seek(finalTime);
 
-		this.restingPosition = finalPosition;
+		this.positionSnapshot = finalPosition;
 
 		this.cancelUpdate();
 
 		this.playbackState = PlaybackState.Finished;
 
 		this.events.emit("finish");
+	}
+
+	/**
+	 * Moves playback to the specified timeline position.
+	 *
+	 * Numeric values are expressed in seconds.
+	 * Positions outside the playback duration are clamped.
+	 *
+	 * @param time - The target timeline position.
+	 */
+	public seek(time: TimeValue): void {
+		this.seekMillis(toMillis(time));
+	}
+
+	/**
+	 * Moves playback to the specified timeline position in milliseconds.
+	 *
+	 * Positions outside the playback duration are clamped.
+	 *
+	 * @param time - The target timeline position in milliseconds.
+	 * @throws {RangeError} If the provided time is not finite.
+	 */
+	public seekMillis(time: number): void {
+		const requestedTime: number = normalizeMillis(time);
+		const targetTime: number = Math.max(INITIAL_TIME, Math.min(requestedTime, this.playbackDurationTime));
+		const previousPosition: number = this.positionMillis;
+		const position: PlaybackPosition = this.seekPlayback(targetTime);
+
+		this.events.emit(
+			"seek",
+			toSeconds(position.position),
+			toSeconds(previousPosition),
+			requestedTime !== targetTime
+		);
+
+		this.update();
 	}
 
 	/**
@@ -272,7 +314,7 @@ export class Playable {
 	private notifiedDurationTime: number;
 	private notifiedPlaybackDurationTime: number;
 
-	private restingPosition: PlaybackPosition | null = null;
+	private positionSnapshot: PlaybackPosition | null = null;
 	private subscriptionId: number | null = null;
 
 	private get positionMillis(): number {
@@ -280,10 +322,17 @@ export class Playable {
 	}
 
 	private get playbackPosition(): PlaybackPosition {
-		return (
-			this.restingPosition ??
-			resolvePlaybackPosition(this.clock.currentTime, this.durationTime, this.iterations, this.playbackMode)
-		);
+		const elapsedTime: number = this.clock.currentTime;
+		const position: PlaybackPosition | null = this.positionSnapshot;
+
+		if (
+			position !== null &&
+			(this.playbackState !== PlaybackState.Playing || elapsedTime === this.getElapsedTimeForPosition(position))
+		) {
+			return position;
+		}
+
+		return resolvePlaybackPosition(elapsedTime, this.durationTime, this.iterations, this.playbackMode);
 	}
 
 	private getElapsedTimeForPosition(position: PlaybackPosition): number {
@@ -318,7 +367,7 @@ export class Playable {
 		this.playbackMode = mode;
 		this.iterations = iterations;
 		this.playbackDurationTime = playbackDuration;
-		this.restingPosition = null;
+		this.positionSnapshot = null;
 
 		if (this.playbackState !== PlaybackState.Playing) {
 			this.subscriptionId = this.scheduler.subscribe((): void => {
@@ -362,5 +411,42 @@ export class Playable {
 
 		this.scheduler.cancel(this.subscriptionId);
 		this.subscriptionId = null;
+	}
+
+	private pausePlayback(): boolean {
+		if (this.playbackState !== PlaybackState.Playing) {
+			return false;
+		}
+
+		this.clock.pause();
+		this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
+		this.positionSnapshot = this.playbackPosition;
+
+		this.cancelUpdate();
+
+		this.playbackState = PlaybackState.Paused;
+
+		return true;
+	}
+
+	private seekPlayback(time: number): PlaybackPosition {
+		const position: PlaybackPosition = resolveSeekPosition(
+			time,
+			this.durationTime,
+			this.iterations,
+			this.playbackMode
+		);
+		const isPlaying: boolean = this.playbackState === PlaybackState.Playing;
+		const isInitial: boolean = time === INITIAL_TIME;
+		const elapsedTime: number = !isPlaying && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
+
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = position;
+
+		if (!isPlaying) {
+			this.playbackState = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
+		}
+
+		return position;
 	}
 }
