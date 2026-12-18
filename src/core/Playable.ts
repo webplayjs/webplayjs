@@ -300,6 +300,79 @@ export class Playable {
 		return this.events.once(event, listener);
 	}
 
+	/**
+	 * Returns the direct parent of this playable.
+	 *
+	 * @returns The parent playable or null if this playable is a root.
+	 */
+	public get parent(): Playable | null {
+		return this.parentPlayable;
+	}
+
+	/**
+	 * Returns a snapshot of the direct children in insertion order.
+	 *
+	 * @returns A read-only array of direct child playables.
+	 */
+	public get children(): readonly Playable[] {
+		return [...this.childPlayables];
+	}
+
+	/**
+	 * Registers a playable as a direct child.
+	 *
+	 * Has no effect if the playable is already a direct child.
+	 *
+	 * @param child - The playable to register.
+	 * @throws {TypeError} If the child is not a playable.
+	 * @throws {Error} If the child already has a parent or creates a circular hierarchy.
+	 */
+	public addChild(child: Playable): void {
+		if (!(child instanceof Playable)) {
+			throw new TypeError("Child must be a playable.");
+		}
+
+		if (child === this) {
+			throw new Error("A playable cannot be its own child.");
+		}
+
+		if (child.parentPlayable === this) {
+			return;
+		}
+
+		if (child.parentPlayable !== null) {
+			throw new Error("Playable already has a parent.");
+		}
+
+		let ancestor: Playable | null = this.parentPlayable;
+
+		while (ancestor !== null) {
+			if (ancestor === child) {
+				throw new Error("Adding this playable would create a circular hierarchy.");
+			}
+
+			ancestor = ancestor.parentPlayable;
+		}
+
+		this.childPlayables.add(child);
+		child.parentPlayable = this;
+	}
+
+	/**
+	 * Removes a direct child from this playable.
+	 *
+	 * Has no effect if the playable is not a direct child.
+	 *
+	 * @param child - The playable to remove.
+	 */
+	public removeChild(child: Playable): void {
+		if (!this.childPlayables.delete(child)) {
+			return;
+		}
+
+		child.parentPlayable = null;
+	}
+
 	private readonly clock: Clock;
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
@@ -316,6 +389,9 @@ export class Playable {
 
 	private positionSnapshot: PlaybackPosition | null = null;
 	private subscriptionId: number | null = null;
+
+	private parentPlayable: Playable | null = null;
+	private readonly childPlayables: Set<Playable> = new Set<Playable>();
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
