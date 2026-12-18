@@ -1300,4 +1300,195 @@ describe("Playable", (): void => {
 			expect(playable.state).toBe(PlaybackState.Playing);
 		});
 	});
+
+	describe("parent", (): void => {
+		it("has no parent by default", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			expect(playable.parent).toBeNull();
+		});
+	});
+
+	describe("children", (): void => {
+		it("has no children by default", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			expect(playable.children).toEqual([]);
+		});
+
+		it("preserves the registration order", (): void => {
+			const parent: Playable = createContext().playable;
+			const first: Playable = createContext().playable;
+			const second: Playable = createContext().playable;
+
+			parent.addChild(first);
+			parent.addChild(second);
+
+			expect(parent.children).toEqual([first, second]);
+		});
+
+		it("returns a snapshot of the registered children", (): void => {
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			parent.addChild(child);
+
+			const children: readonly Playable[] = parent.children;
+
+			parent.removeChild(child);
+
+			expect(children).toEqual([child]);
+			expect(parent.children).toEqual([]);
+		});
+	});
+
+	describe("addChild", (): void => {
+		it("establishes a bidirectional relationship", (): void => {
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			parent.addChild(child);
+
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+		});
+
+		it("does not register the same child twice", (): void => {
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			parent.addChild(child);
+			parent.addChild(child);
+
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+		});
+
+		it("supports nested hierarchies", (): void => {
+			const root: Playable = createContext().playable;
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			expect(root.parent).toBeNull();
+			expect(root.children).toEqual([parent]);
+			expect(parent.parent).toBe(root);
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+		});
+
+		it("rejects invalid children", (): void => {
+			const parent: Playable = createContext().playable;
+			const invalidChild: unknown = {};
+
+			expect(() => parent.addChild(invalidChild as Playable)).toThrow(TypeError);
+			expect(parent.children).toEqual([]);
+		});
+
+		it("rejects children belonging to another parent", (): void => {
+			const first: Playable = createContext().playable;
+			const second: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			first.addChild(child);
+
+			expect(() => second.addChild(child)).toThrow("Playable already has a parent.");
+			expect(first.children).toEqual([child]);
+			expect(second.children).toEqual([]);
+			expect(child.parent).toBe(first);
+		});
+
+		it("rejects self-referencing relationships", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			expect(() => playable.addChild(playable)).toThrow(Error);
+			expect(playable.parent).toBeNull();
+			expect(playable.children).toEqual([]);
+		});
+
+		it("rejects circular hierarchies", (): void => {
+			const root: Playable = createContext().playable;
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			expect(() => child.addChild(root)).toThrow(Error);
+			expect(root.parent).toBeNull();
+			expect(root.children).toEqual([parent]);
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+			expect(child.children).toEqual([]);
+		});
+	});
+
+	describe("removeChild", (): void => {
+		it("removes the bidirectional relationship", (): void => {
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			parent.addChild(child);
+			parent.removeChild(child);
+
+			expect(parent.children).toEqual([]);
+			expect(child.parent).toBeNull();
+		});
+
+		it("does not affect children belonging to another parent", (): void => {
+			const first: Playable = createContext().playable;
+			const second: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			first.addChild(child);
+			second.removeChild(child);
+
+			expect(first.children).toEqual([child]);
+			expect(second.children).toEqual([]);
+			expect(child.parent).toBe(first);
+		});
+
+		it("supports repeated removal", (): void => {
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			parent.addChild(child);
+			parent.removeChild(child);
+			parent.removeChild(child);
+
+			expect(parent.children).toEqual([]);
+			expect(child.parent).toBeNull();
+		});
+
+		it("allows a removed child to join another parent", (): void => {
+			const first: Playable = createContext().playable;
+			const second: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			first.addChild(child);
+			first.removeChild(child);
+			second.addChild(child);
+
+			expect(first.children).toEqual([]);
+			expect(second.children).toEqual([child]);
+			expect(child.parent).toBe(second);
+		});
+
+		it("preserves the descendants of a removed child", (): void => {
+			const root: Playable = createContext().playable;
+			const parent: Playable = createContext().playable;
+			const child: Playable = createContext().playable;
+
+			root.addChild(parent);
+			parent.addChild(child);
+			root.removeChild(parent);
+
+			expect(root.children).toEqual([]);
+			expect(parent.parent).toBeNull();
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+		});
+	});
 });
