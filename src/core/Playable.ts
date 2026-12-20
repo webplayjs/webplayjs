@@ -2,6 +2,7 @@ import { Clock } from "@/core/Clock";
 import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
 import { PlaybackState } from "@/enums/PlaybackState";
+import type { ClearOptions } from "@/interfaces/ClearOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
 import type { PlayableOptions } from "@/interfaces/PlayableOptions";
@@ -413,6 +414,23 @@ export class Playable {
 		child.synchronizePlayback();
 	}
 
+	/**
+	 * Clears playback resources, configuration and event subscriptions.
+	 *
+	 * Preserves the visual result and the relationship with the parent.
+	 * Child playables are detached and recursively cleared by default.
+	 *
+	 * @param options - The scope of the cleanup operation.
+	 */
+	public clear(options: ClearOptions = {}): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.clearBranch(options.cascade ?? true, transitions);
+
+		Playable.emitPlaybackTransitions(transitions);
+		Playable.updateStartedPlayables(transitions);
+	}
+
 	private readonly clock: Clock;
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
@@ -689,5 +707,38 @@ export class Playable {
 				child.stopPlayback(transitions, all);
 			}
 		}
+	}
+
+	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
+		this.clock.stop();
+		this.cancelUpdate();
+		this.events.clear();
+
+		this.playbackIntent = PlaybackState.Stopped;
+		this.playbackState = PlaybackState.Stopped;
+		this.playbackMode = NORMAL_MODE;
+		this.independent = DEFAULT_INDEPENDENT;
+		this.iterations = SINGLE_ITERATION;
+		this.pauseAllRequested = false;
+
+		this.durationTime = parseDuration(DEFAULT_DURATION);
+		this.playbackDurationTime = this.durationTime;
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
+		this.positionSnapshot = null;
+
+		for (const child of this.childPlayables) {
+			child.parentPlayable = null;
+
+			if (cascade) {
+				child.clearBranch(true, transitions);
+			} else {
+				child.reconcilePlayback(transitions, false);
+			}
+		}
+
+		this.childPlayables.clear();
 	}
 }
