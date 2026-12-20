@@ -8,7 +8,23 @@ import type { Unsubscribe } from "@/types/Unsubscribe";
 const EMPTY_SUBSCRIPTION_COUNT: number = 0;
 const INITIAL_SUBSCRIPTION_ID: number = 1;
 
+/**
+ * Provides a strongly typed event subscription and emission system.
+ *
+ * Listeners are invoked synchronously in registration order. Asynchronous
+ * listeners are supported without delaying the emission or subsequent listeners.
+ *
+ * Listener failures are isolated and forwarded to the configured error handler.
+ *
+ * @typeParam T - A mapping of event names to their argument tuples.
+ */
 export class EventEmitter<T extends { [K in keyof T]: unknown[] }> {
+	/**
+	 * Creates an event emitter with no registered listeners.
+	 *
+	 * @param options - The event emitter configuration.
+	 * @throws {TypeError} If the provided error handler is not a function.
+	 */
 	public constructor(options: EventEmitterOptions<T> = {}) {
 		if (options.onError !== undefined && typeof options.onError !== "function") {
 			throw new TypeError("Error handler must be a function");
@@ -21,18 +37,65 @@ export class EventEmitter<T extends { [K in keyof T]: unknown[] }> {
 			});
 	}
 
+	/**
+	 * Returns the total number of active subscriptions across all events.
+	 */
 	public get size(): number {
 		return this.subscriptionCount;
 	}
 
+	/**
+	 * Registers a persistent listener for an event.
+	 *
+	 * Each registration creates an independent subscription, even when the same
+	 * listener is registered multiple times.
+	 *
+	 * @typeParam K - The name of the event.
+	 * @param event - The event to subscribe to.
+	 * @param listener - The callback invoked when the event is emitted.
+	 * @returns An idempotent function that removes the subscription.
+	 * @throws {TypeError} If the event name or listener is invalid.
+	 * @throws {RangeError} If the subscription identifier limit is exceeded.
+	 */
 	public on<K extends EventName<T>>(event: K, listener: EventListener<T[K]>): Unsubscribe {
 		return this.register(event, listener, false);
 	}
 
+	/**
+	 * Registers a listener that executes at most once.
+	 *
+	 * The subscription is removed before invoking the listener, preventing
+	 * repeated execution during reentrant emissions.
+	 *
+	 * @typeParam K - The name of the event.
+	 * @param event - The event to subscribe to.
+	 * @param listener - The callback invoked on the next emission.
+	 * @returns An idempotent function that removes the subscription.
+	 * @throws {TypeError} If the event name or listener is invalid.
+	 * @throws {RangeError} If the subscription identifier limit is exceeded.
+	 */
 	public once<K extends EventName<T>>(event: K, listener: EventListener<T[K]>): Unsubscribe {
 		return this.register(event, listener, true);
 	}
 
+	/**
+	 * Emits an event and invokes its registered listeners in registration order.
+	 *
+	 * Listeners registered during an emission do not participate in that
+	 * emission. Subscriptions removed before their invocation are skipped.
+	 *
+	 * Reentrant emissions are processed immediately using the subscriptions
+	 * active at the beginning of each emission.
+	 *
+	 * Asynchronous listeners are not awaited. Synchronous exceptions and
+	 * asynchronous rejections are forwarded to the configured error handler
+	 * without interrupting the remaining listeners.
+	 *
+	 * @typeParam K - The name of the event.
+	 * @param event - The event to emit.
+	 * @param args - The arguments passed to each listener.
+	 * @throws {TypeError} If the event name is invalid.
+	 */
 	public emit<K extends EventName<T>>(event: K, ...args: T[K]): void {
 		this.validateEvent(event);
 
@@ -59,17 +122,39 @@ export class EventEmitter<T extends { [K in keyof T]: unknown[] }> {
 		}
 	}
 
+	/**
+	 * Removes all active subscriptions across all events.
+	 *
+	 * The emitter remains reusable after clearing. Previously returned
+	 * unsubscribe functions have no effect on subsequent subscriptions.
+	 *
+	 * Asynchronous listeners that have already started are not cancelled.
+	 */
 	public clear(): void {
 		this.listeners.clear();
 		this.subscriptionCount = EMPTY_SUBSCRIPTION_COUNT;
 	}
 
+	/**
+	 * Returns the number of active subscriptions for an event.
+	 *
+	 * @param event - The event to inspect.
+	 * @returns The number of active subscriptions.
+	 * @throws {TypeError} If the event name is invalid.
+	 */
 	public listenerCount(event: EventName<T>): number {
 		this.validateEvent(event);
 
 		return this.listeners.get(event)?.size ?? EMPTY_SUBSCRIPTION_COUNT;
 	}
 
+	/**
+	 * Indicates whether an event has at least one active subscription.
+	 *
+	 * @param event - The event to inspect.
+	 * @returns Whether the event has active subscriptions.
+	 * @throws {TypeError} If the event name is invalid.
+	 */
 	public hasListeners(event: EventName<T>): boolean {
 		this.validateEvent(event);
 

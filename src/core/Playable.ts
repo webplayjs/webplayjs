@@ -1,0 +1,790 @@
+import { Clock } from "@/core/Clock";
+import { EventEmitter } from "@/core/EventEmitter";
+import { Scheduler } from "@/core/Scheduler";
+import { PlaybackState } from "@/enums/PlaybackState";
+import type { ClearOptions } from "@/interfaces/ClearOptions";
+import type { LoopOptions } from "@/interfaces/LoopOptions";
+import type { PlayableEvents } from "@/interfaces/PlayableEvents";
+import type { PlayableOptions } from "@/interfaces/PlayableOptions";
+import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
+import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
+import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
+import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { EventListener } from "@/types/EventListener";
+import type { EventName } from "@/types/EventName";
+import type { LoopMode } from "@/types/LoopMode";
+import type { TimeValue } from "@/types/TimeValue";
+import type { Unsubscribe } from "@/types/Unsubscribe";
+import {
+	getPlaybackDuration,
+	normalizeIterations,
+	normalizeLoopMode,
+	resolvePlaybackPosition,
+	resolveSeekPosition
+} from "@/utils/playbackPosition";
+import { normalizeMillis, toMillis, toSeconds } from "@/utils/timeConversion";
+
+const INITIAL_TIME: number = 0;
+const DEFAULT_DURATION: number = 0;
+const DEFAULT_INDEPENDENT: boolean = false;
+const SINGLE_ITERATION: number = 1;
+const DEFAULT_LOOP_ITERATIONS: number = Infinity;
+const FIRST_ITERATION: number = 0;
+const ITERATION_INCREMENT: number = 1;
+
+const NORMAL_MODE: LoopMode = "normal";
+const REVERSE_MODE: LoopMode = "reverse";
+
+const parseDuration = (value: TimeValue): number => {
+	const milliseconds: number = toMillis(value);
+
+	if (milliseconds < INITIAL_TIME) {
+		throw new RangeError("Duration cannot be negative.");
+	}
+
+	return milliseconds;
+};
+
+/**
+ * Coordinates the temporal execution of a playable.
+ */
+export class Playable {
+	/**
+	 * Creates a playable with the provided playback configuration.
+	 *
+	 * @param options - The initial playback configuration.
+	 */
+	public constructor(options: PlayableOptions = {}) {
+		const { duration = DEFAULT_DURATION, scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
+
+		this.durationTime = parseDuration(duration);
+		this.playbackDurationTime = this.durationTime;
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
+		this.scheduler = scheduler;
+		this.clock = new Clock(timeSource);
+	}
+
+	/**
+	 * Returns the effective playback state.
+	 */
+	public get state(): PlaybackState {
+		return this.playbackState;
+	}
+
+	/**
+	 * Returns the effective playback position in seconds.
+	 */
+	public get currentTime(): number {
+		return toSeconds(this.positionMillis);
+	}
+
+	/**
+	 * Returns the duration of the playable in seconds.
+	 */
+	public get duration(): number {
+		return toSeconds(this.durationTime);
+	}
+
+	/**
+	 * Changes the duration of a single playback iteration.
+	 *
+	 * @param value - The new duration.
+	 */
+	public set duration(value: TimeValue) {
+		const milliseconds: number = parseDuration(value);
+
+		if (milliseconds === this.durationTime) {
+			return;
+		}
+
+		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
+		const previousPosition: PlaybackPosition = this.playbackPosition;
+
+		this.durationTime = milliseconds;
+		this.playbackDurationTime = playbackDuration;
+
+		const position: PlaybackPosition = {
+			...previousPosition,
+			position: Math.min(previousPosition.position, this.durationTime)
+		};
+
+		const elapsedTime: number =
+			this.playbackState === PlaybackState.Stopped
+				? INITIAL_TIME
+				: Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
+
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
+
+		this.notifyDurationChange();
+		this.update();
+	}
+
+	/**
+	 * Returns the duration of the configured playback in seconds,
+	 * including all iterations.
+	 */
+	public get playbackDuration(): number {
+		return toSeconds(this.playbackDurationTime);
+	}
+
+	/**
+	 * Indicates whether playback is independent of inherited temporal controls.
+	 */
+	public get isIndependent(): boolean {
+		return this.independent;
+	}
+
+	/**
+	 * Starts or resumes forward playback.
+	 *
+	 * A finished playable starts a new playback from its initial position.
+	 *
+	 * @param options - The options applied to the requested playback.
+	 */
+	public play(options: PlayOptions = {}): void {
+		this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, options);
+	}
+
+	/**
+	 * Starts or resumes reverse playback.
+	 *
+	 * A stopped or finished playable starts reverse playback from its final position.
+	 *
+	 * @param options - The options applied to the requested playback.
+	 */
+	public reverse(options: PlayOptions = {}): void {
+		this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, options);
+	}
+
+	/**
+	 * Starts or resumes repeated playback.
+	 *
+	 * An equivalent playback configuration preserves the current iteration.
+	 * Changing the configuration starts a new sequence of iterations while
+	 * preserving the effective timeline position.
+	 *
+	 * @param options - The options defining the repeated playback.
+	 * @throws {TypeError} If a playback option has an unsupported type.
+	 * @throws {RangeError} If the mode, number of iterations or playback duration is invalid.
+	 */
+	public loop(options: LoopOptions = {}): void {
+		const iterations: number = normalizeIterations(options.iterations ?? DEFAULT_LOOP_ITERATIONS);
+
+		const mode: LoopMode = normalizeLoopMode(options.mode ?? NORMAL_MODE);
+
+		this.startPlayback(mode, iterations, options);
+	}
+
+	/**
+	 * Pauses local playback and preserves the current timeline position.
+	 *
+	 * Cancels the local playback intent even when playback is already
+	 * suspended by a parent.
+	 *
+	 * @param options - The scope of the pause operation.
+	 */
+	public pause(options: PlaybackScopeOptions = {}): void {
+		const all: boolean = options.all ?? false;
+
+		if (this.playbackIntent !== PlaybackState.Playing && !all) {
+			return;
+		}
+
+		if (all) {
+			this.pauseAllRequested = true;
+		}
+
+		const transitions: PlaybackTransition[] = [];
+
+		if (this.playbackIntent === PlaybackState.Playing) {
+			this.playbackIntent = PlaybackState.Paused;
+
+			if (this.pausePlayback()) {
+				transitions.push({
+					playable: this,
+					event: "pause"
+				});
+			}
+		}
+
+		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause);
+
+		Playable.emitPlaybackTransitions(transitions);
+	}
+
+	/**
+	 * Stops playback and restores the initial timeline position.
+	 *
+	 * Dependent descendants are stopped by default.
+	 *
+	 * @param options - The scope of the stop operation.
+	 */
+	public stop(options: PlaybackScopeOptions = {}): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.stopPlayback(transitions, options.all ?? false);
+
+		Playable.emitPlaybackTransitions(transitions);
+	}
+
+	/**
+	 * Completes playback immediately at its terminal timeline position.
+	 *
+	 * Infinite playback completes at the end of its current iteration.
+	 */
+	public finish(): void {
+		const finalIterations: number =
+			this.iterations === Infinity ? this.playbackPosition.iterationIndex + ITERATION_INCREMENT : this.iterations;
+
+		const finalTime: number = getPlaybackDuration(this.durationTime, finalIterations);
+
+		if (this.playbackState === PlaybackState.Finished && this.clock.currentTime === finalTime) {
+			return;
+		}
+
+		const finalPosition: PlaybackPosition = resolvePlaybackPosition(
+			finalTime,
+			this.durationTime,
+			finalIterations,
+			this.playbackMode
+		);
+
+		this.clock.pause();
+
+		this.applyPlaybackPosition(finalPosition, finalTime);
+
+		this.cancelUpdate();
+
+		this.playbackIntent = PlaybackState.Finished;
+		this.playbackState = PlaybackState.Finished;
+
+		const transitions: PlaybackTransition[] = [
+			{
+				playable: this,
+				event: "finish"
+			}
+		];
+
+		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause);
+
+		Playable.emitPlaybackTransitions(transitions);
+	}
+
+	/**
+	 * Moves playback to the specified timeline position.
+	 *
+	 * Numeric values are expressed in seconds.
+	 * Positions outside the playback duration are clamped.
+	 *
+	 * @param time - The target timeline position.
+	 */
+	public seek(time: TimeValue): void {
+		this.seekMillis(toMillis(time));
+	}
+
+	/**
+	 * Moves playback to the specified timeline position in milliseconds.
+	 *
+	 * Positions outside the playback duration are clamped.
+	 *
+	 * @param time - The target timeline position in milliseconds.
+	 * @throws {RangeError} If the provided time is not finite.
+	 */
+	public seekMillis(time: number): void {
+		const requestedTime: number = normalizeMillis(time);
+		const targetTime: number = Math.max(INITIAL_TIME, Math.min(requestedTime, this.playbackDurationTime));
+		const previousPosition: number = this.positionMillis;
+		const position: PlaybackPosition = this.seekPlayback(targetTime);
+
+		this.emitPlaybackEvent(
+			"seek",
+			toSeconds(position.position),
+			toSeconds(previousPosition),
+			requestedTime !== targetTime
+		);
+
+		this.update();
+	}
+
+	/**
+	 * Registers a persistent playback event listener.
+	 *
+	 * @typeParam K - The name of the playback event.
+	 * @param event - The event to subscribe to.
+	 * @param listener - The callback executed when the event is emitted.
+	 * @returns An idempotent function that removes the subscription.
+	 */
+	public on<K extends EventName<PlayableEvents>>(event: K, listener: EventListener<PlayableEvents[K]>): Unsubscribe {
+		return this.events.on(event, listener);
+	}
+
+	/**
+	 * Registers a playback event listener that executes only once.
+	 *
+	 * @typeParam K - The name of the playback event.
+	 * @param event - The event to subscribe to.
+	 * @param listener - The callback executed on the first emission.
+	 * @returns An idempotent function that removes the subscription.
+	 */
+	public once<K extends EventName<PlayableEvents>>(
+		event: K,
+		listener: EventListener<PlayableEvents[K]>
+	): Unsubscribe {
+		return this.events.once(event, listener);
+	}
+
+	/**
+	 * Returns the direct parent of this playable.
+	 *
+	 * @returns The parent playable or null if this playable is a root.
+	 */
+	public get parent(): Playable | null {
+		return this.parentPlayable;
+	}
+
+	/**
+	 * Returns a snapshot of the direct children in insertion order.
+	 *
+	 * @returns A read-only array of direct child playables.
+	 */
+	public get children(): readonly Playable[] {
+		return [...this.childPlayables];
+	}
+
+	/**
+	 * Registers a playable as a direct child.
+	 *
+	 * Has no effect if the playable is already a direct child.
+	 *
+	 * @param child - The playable to register.
+	 * @throws {TypeError} If the child is not a playable.
+	 * @throws {Error} If the child already has a parent or creates a circular hierarchy.
+	 */
+	public addChild(child: Playable): void {
+		if (!(child instanceof Playable)) {
+			throw new TypeError("Child must be a playable.");
+		}
+
+		if (child === this) {
+			throw new Error("A playable cannot be its own child.");
+		}
+
+		if (child.parentPlayable === this) {
+			return;
+		}
+
+		if (child.parentPlayable !== null) {
+			throw new Error("Playable already has a parent.");
+		}
+
+		let ancestor: Playable | null = this.parentPlayable;
+
+		while (ancestor !== null) {
+			if (ancestor === child) {
+				throw new Error("Adding this playable would create a circular hierarchy.");
+			}
+
+			ancestor = ancestor.parentPlayable;
+		}
+
+		this.childPlayables.add(child);
+		child.parentPlayable = this;
+
+		child.synchronizePlayback();
+	}
+
+	/**
+	 * Removes a direct child from this playable.
+	 *
+	 * Has no effect if the playable is not a direct child.
+	 *
+	 * @param child - The playable to remove.
+	 */
+	public removeChild(child: Playable): void {
+		if (!this.childPlayables.delete(child)) {
+			return;
+		}
+
+		child.parentPlayable = null;
+
+		child.synchronizePlayback();
+	}
+
+	/**
+	 * Clears playback resources, configuration and event subscriptions.
+	 *
+	 * Preserves the visual result and the relationship with the parent.
+	 * Child playables are detached and recursively cleared by default.
+	 *
+	 * @param options - The scope of the cleanup operation.
+	 */
+	public clear(options: ClearOptions = {}): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.clearBranch(options.cascade ?? true, transitions);
+
+		Playable.emitPlaybackTransitions(transitions);
+		Playable.updateStartedPlayables(transitions);
+	}
+
+	private readonly clock: Clock;
+	private readonly scheduler: Scheduler;
+	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
+
+	private static pendingNotifications: (() => void)[] = [];
+	private static isDispatchingNotifications: boolean = false;
+
+	private playbackState: PlaybackState = PlaybackState.Stopped;
+	private playbackIntent: PlaybackState = PlaybackState.Stopped;
+	private playbackMode: LoopMode = NORMAL_MODE;
+	private independent: boolean = DEFAULT_INDEPENDENT;
+	private iterations: number = SINGLE_ITERATION;
+
+	private durationTime: number;
+	private playbackDurationTime: number;
+	private notifiedDurationTime: number;
+	private notifiedPlaybackDurationTime: number;
+
+	private positionSnapshot: PlaybackPosition | null = null;
+	private subscriptionId: number | null = null;
+
+	private parentPlayable: Playable | null = null;
+	private readonly childPlayables: Set<Playable> = new Set<Playable>();
+	private pauseAllRequested: boolean = false;
+	private notificationGeneration: symbol = Symbol();
+
+	private get positionMillis(): number {
+		return this.playbackPosition.position;
+	}
+
+	private get playbackPosition(): PlaybackPosition {
+		const elapsedTime: number = this.clock.currentTime;
+		const position: PlaybackPosition | null = this.positionSnapshot;
+
+		if (
+			position !== null &&
+			(this.playbackState !== PlaybackState.Playing || elapsedTime === this.getElapsedTimeForPosition(position))
+		) {
+			return position;
+		}
+
+		return resolvePlaybackPosition(elapsedTime, this.durationTime, this.iterations, this.playbackMode);
+	}
+
+	private get hasInheritedForcedPause(): boolean {
+		let ancestor: Playable | null = this.parentPlayable;
+
+		while (ancestor !== null) {
+			if (ancestor.pauseAllRequested) {
+				return true;
+			}
+
+			ancestor = ancestor.parentPlayable;
+		}
+
+		return false;
+	}
+
+	private getElapsedTimeForPosition(position: PlaybackPosition): number {
+		const iterationTime: number = position.isReversed ? this.durationTime - position.position : position.position;
+
+		return position.iterationIndex * this.durationTime + iterationTime;
+	}
+
+	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
+		const playbackDuration: number = getPlaybackDuration(this.durationTime, iterations);
+		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
+
+		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
+
+		if (this.playbackIntent === PlaybackState.Playing && !configurationChanged) {
+			this.synchronizePlayback();
+
+			return;
+		}
+
+		if (this.playbackIntent === PlaybackState.Stopped || this.playbackIntent === PlaybackState.Finished) {
+			this.clock.reset();
+			this.positionSnapshot = null;
+		} else if (configurationChanged) {
+			this.clock.seek(
+				this.getElapsedTimeForPosition({
+					position: this.positionMillis,
+					iterationIndex: FIRST_ITERATION,
+					isReversed: mode === REVERSE_MODE
+				})
+			);
+
+			this.positionSnapshot = null;
+		}
+
+		const wasPlaying: boolean = this.playbackState === PlaybackState.Playing;
+		const transitions: PlaybackTransition[] = [];
+
+		this.playbackMode = mode;
+		this.iterations = iterations;
+		this.playbackDurationTime = playbackDuration;
+		this.playbackIntent = PlaybackState.Playing;
+
+		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
+
+		Playable.emitPlaybackTransitions(transitions);
+
+		this.notifyDurationChange();
+
+		Playable.updateStartedPlayables(transitions);
+
+		if (wasPlaying) {
+			this.update();
+		}
+	}
+
+	private notifyDurationChange(): void {
+		if (
+			this.notifiedDurationTime === this.durationTime &&
+			this.notifiedPlaybackDurationTime === this.playbackDurationTime
+		) {
+			return;
+		}
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
+		this.emitPlaybackEvent("durationChange", this.duration, this.playbackDuration);
+	}
+
+	private update(): void {
+		if (this.playbackState === PlaybackState.Playing && this.clock.currentTime >= this.playbackDurationTime) {
+			this.finish();
+		}
+	}
+
+	private cancelUpdate(): void {
+		if (this.subscriptionId === null) {
+			return;
+		}
+
+		this.scheduler.cancel(this.subscriptionId);
+		this.subscriptionId = null;
+	}
+
+	private pausePlayback(): boolean {
+		if (this.playbackState !== PlaybackState.Playing) {
+			return false;
+		}
+
+		this.clock.pause();
+		this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
+		this.positionSnapshot = this.playbackPosition;
+
+		this.cancelUpdate();
+
+		this.playbackState = PlaybackState.Paused;
+
+		return true;
+	}
+
+	private seekPlayback(time: number): PlaybackPosition {
+		const position: PlaybackPosition = resolveSeekPosition(
+			time,
+			this.durationTime,
+			this.iterations,
+			this.playbackMode
+		);
+
+		const isPlaybackRequested: boolean = this.playbackIntent === PlaybackState.Playing;
+		const isInitial: boolean = time === INITIAL_TIME;
+
+		const elapsedTime: number =
+			!isPlaybackRequested && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
+
+		this.applyPlaybackPosition(position, elapsedTime);
+
+		if (!isPlaybackRequested) {
+			this.playbackIntent = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
+			this.playbackState = this.playbackIntent;
+		}
+
+		return position;
+	}
+
+	private applyPlaybackPosition(position: PlaybackPosition, elapsedTime: number): void {
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = position;
+	}
+
+	private canAdvancePlayback(inheritedPause: boolean): boolean {
+		return (
+			!inheritedPause &&
+			(this.independent ||
+				this.parentPlayable === null ||
+				this.parentPlayable.playbackState === PlaybackState.Playing)
+		);
+	}
+
+	private reconcilePlayback(transitions: PlaybackTransition[], inheritedPause: boolean): void {
+		if (this.playbackIntent === PlaybackState.Playing) {
+			if (this.canAdvancePlayback(inheritedPause)) {
+				this.pauseAllRequested = false;
+
+				if (this.playbackState !== PlaybackState.Playing) {
+					this.subscriptionId = this.scheduler.subscribe((): void => {
+						this.update();
+					});
+
+					this.clock.start();
+					this.playbackState = PlaybackState.Playing;
+
+					transitions.push({
+						playable: this,
+						event: "play"
+					});
+				}
+			} else if (this.pausePlayback()) {
+				transitions.push({
+					playable: this,
+					event: "pause"
+				});
+			} else {
+				this.playbackState = PlaybackState.Paused;
+			}
+		}
+
+		this.reconcileChildrenPlayback(transitions, inheritedPause);
+	}
+
+	private reconcileChildrenPlayback(transitions: PlaybackTransition[], inheritedPause: boolean): void {
+		const forcedPause: boolean = inheritedPause || this.pauseAllRequested;
+
+		for (const child of this.childPlayables) {
+			child.reconcilePlayback(transitions, forcedPause);
+		}
+	}
+
+	private static emitPlaybackTransitions(transitions: readonly PlaybackTransition[]): void {
+		const notifications: (() => void)[] = transitions.map((transition: PlaybackTransition): (() => void) =>
+			transition.playable.createPlaybackNotification(transition.event)
+		);
+
+		Playable.dispatchPlaybackNotifications(notifications);
+	}
+
+	private static updateStartedPlayables(transitions: readonly PlaybackTransition[]): void {
+		for (const transition of transitions) {
+			if (transition.event === "play") {
+				transition.playable.update();
+			}
+		}
+	}
+
+	private synchronizePlayback(): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
+
+		Playable.emitPlaybackTransitions(transitions);
+		Playable.updateStartedPlayables(transitions);
+	}
+
+	private stopPlayback(transitions: PlaybackTransition[], all: boolean): void {
+		if (all) {
+			this.pauseAllRequested = false;
+		}
+
+		if (this.playbackIntent !== PlaybackState.Stopped) {
+			this.pausePlayback();
+
+			this.playbackIntent = PlaybackState.Stopped;
+
+			this.seekPlayback(INITIAL_TIME);
+
+			transitions.push({
+				playable: this,
+				event: "stop"
+			});
+		}
+
+		for (const child of this.childPlayables) {
+			if (all || !child.independent) {
+				child.stopPlayback(transitions, all);
+			}
+		}
+	}
+
+	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
+		this.clock.stop();
+		this.cancelUpdate();
+
+		this.notificationGeneration = Symbol();
+		this.events.clear();
+
+		this.playbackIntent = PlaybackState.Stopped;
+		this.playbackState = PlaybackState.Stopped;
+		this.playbackMode = NORMAL_MODE;
+		this.independent = DEFAULT_INDEPENDENT;
+		this.iterations = SINGLE_ITERATION;
+		this.pauseAllRequested = false;
+
+		this.durationTime = parseDuration(DEFAULT_DURATION);
+		this.playbackDurationTime = this.durationTime;
+
+		this.notifiedDurationTime = this.durationTime;
+		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+
+		this.positionSnapshot = null;
+
+		for (const child of this.childPlayables) {
+			child.parentPlayable = null;
+
+			if (cascade) {
+				child.clearBranch(true, transitions);
+			} else {
+				child.reconcilePlayback(transitions, false);
+			}
+		}
+
+		this.childPlayables.clear();
+	}
+
+	private static dispatchPlaybackNotifications(notifications: readonly (() => void)[]): void {
+		for (const notification of notifications) {
+			Playable.pendingNotifications.push(notification);
+		}
+
+		if (Playable.isDispatchingNotifications) {
+			return;
+		}
+
+		Playable.isDispatchingNotifications = true;
+
+		try {
+			for (const notification of Playable.pendingNotifications) {
+				notification();
+			}
+		} finally {
+			Playable.pendingNotifications = [];
+			Playable.isDispatchingNotifications = false;
+		}
+	}
+
+	private createPlaybackNotification<K extends EventName<PlayableEvents>>(
+		event: K,
+		...args: PlayableEvents[K]
+	): () => void {
+		const generation: symbol = this.notificationGeneration;
+
+		return (): void => {
+			if (this.notificationGeneration === generation) {
+				this.events.emit(event, ...args);
+			}
+		};
+	}
+
+	private emitPlaybackEvent<K extends EventName<PlayableEvents>>(event: K, ...args: PlayableEvents[K]): void {
+		Playable.dispatchPlaybackNotifications([this.createPlaybackNotification(event, ...args)]);
+	}
+}
