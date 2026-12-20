@@ -300,7 +300,7 @@ export class Playable {
 		const previousPosition: number = this.positionMillis;
 		const position: PlaybackPosition = this.seekPlayback(targetTime);
 
-		this.events.emit(
+		this.emitPlaybackEvent(
 			"seek",
 			toSeconds(position.position),
 			toSeconds(previousPosition),
@@ -435,6 +435,9 @@ export class Playable {
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 
+	private static pendingNotifications: (() => void)[] = [];
+	private static isDispatchingNotifications: boolean = false;
+
 	private playbackState: PlaybackState = PlaybackState.Stopped;
 	private playbackIntent: PlaybackState = PlaybackState.Stopped;
 	private playbackMode: LoopMode = NORMAL_MODE;
@@ -452,6 +455,7 @@ export class Playable {
 	private parentPlayable: Playable | null = null;
 	private readonly childPlayables: Set<Playable> = new Set<Playable>();
 	private pauseAllRequested: boolean = false;
+	private notificationGeneration: symbol = Symbol();
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
@@ -550,7 +554,7 @@ export class Playable {
 		this.notifiedDurationTime = this.durationTime;
 		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
 
-		this.events.emit("durationChange", this.duration, this.playbackDuration);
+		this.emitPlaybackEvent("durationChange", this.duration, this.playbackDuration);
 	}
 
 	private update(): void {
@@ -662,9 +666,11 @@ export class Playable {
 	}
 
 	private static emitPlaybackTransitions(transitions: readonly PlaybackTransition[]): void {
-		for (const transition of transitions) {
-			transition.playable.events.emit(transition.event);
-		}
+		const notifications: (() => void)[] = transitions.map((transition: PlaybackTransition): (() => void) =>
+			transition.playable.createPlaybackNotification(transition.event)
+		);
+
+		Playable.dispatchPlaybackNotifications(notifications);
 	}
 
 	private static updateStartedPlayables(transitions: readonly PlaybackTransition[]): void {
@@ -712,6 +718,8 @@ export class Playable {
 	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
 		this.clock.stop();
 		this.cancelUpdate();
+
+		this.notificationGeneration = Symbol();
 		this.events.clear();
 
 		this.playbackIntent = PlaybackState.Stopped;
@@ -740,5 +748,43 @@ export class Playable {
 		}
 
 		this.childPlayables.clear();
+	}
+
+	private static dispatchPlaybackNotifications(notifications: readonly (() => void)[]): void {
+		for (const notification of notifications) {
+			Playable.pendingNotifications.push(notification);
+		}
+
+		if (Playable.isDispatchingNotifications) {
+			return;
+		}
+
+		Playable.isDispatchingNotifications = true;
+
+		try {
+			for (const notification of Playable.pendingNotifications) {
+				notification();
+			}
+		} finally {
+			Playable.pendingNotifications = [];
+			Playable.isDispatchingNotifications = false;
+		}
+	}
+
+	private createPlaybackNotification<K extends EventName<PlayableEvents>>(
+		event: K,
+		...args: PlayableEvents[K]
+	): () => void {
+		const generation: symbol = this.notificationGeneration;
+
+		return (): void => {
+			if (this.notificationGeneration === generation) {
+				this.events.emit(event, ...args);
+			}
+		};
+	}
+
+	private emitPlaybackEvent<K extends EventName<PlayableEvents>>(event: K, ...args: PlayableEvents[K]): void {
+		Playable.dispatchPlaybackNotifications([this.createPlaybackNotification(event, ...args)]);
 	}
 }
