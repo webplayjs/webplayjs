@@ -1492,14 +1492,14 @@ describe("Playable", (): void => {
 		});
 	});
 
-	describe("hierarchical playback", (): void => {
-		const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable =>
-			new Playable({
-				duration,
-				scheduler: context.scheduler,
-				timeSource: context.environment.timeSource
-			});
+	const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable =>
+		new Playable({
+			duration,
+			scheduler: context.scheduler,
+			timeSource: context.environment.timeSource
+		});
 
+	describe("hierarchical playback", (): void => {
 		it("does not start children without a local playback request", (): void => {
 			const context: PlayableTestContext = createContext(10);
 			const parent: Playable = context.playable;
@@ -2071,6 +2071,285 @@ describe("Playable", (): void => {
 
 				expect(child.state).toBe(PlaybackState.Playing);
 			});
+		});
+	});
+
+	describe("clear", (): void => {
+		it("restores the default playback configuration", (): void => {
+			const context: PlayableTestContext = createContext();
+			const playable: Playable = context.playable;
+
+			playable.loop({
+				mode: "reverse",
+				independent: true
+			});
+
+			advance(context.environment, 2000);
+
+			playable.clear();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+			expect(playable.isIndependent).toBe(false);
+			expect(context.scheduler.size).toBe(0);
+		});
+
+		it("does not affect unrelated scheduler subscriptions", (): void => {
+			const context: PlayableTestContext = createContext();
+			const playable: Playable = context.playable;
+			const unrelated: Playable = createChild(context);
+
+			playable.play();
+			unrelated.play();
+
+			playable.clear();
+
+			advance(context.environment, 1000);
+
+			expect(unrelated.state).toBe(PlaybackState.Playing);
+			expect(unrelated.currentTime).toBe(1);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("removes persistent and one-shot event listeners", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+			const events: string[] = [];
+
+			playable.play();
+
+			playable.on("play", (): void => {
+				events.push("persistent");
+			});
+
+			playable.once("play", (): void => {
+				events.push("once");
+			});
+
+			playable.clear();
+			playable.duration = 5;
+			playable.play();
+
+			expect(events).toEqual([]);
+		});
+
+		it("does not emit artificial playback events", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+			const events: string[] = [];
+
+			playable.play();
+
+			playable.on("pause", (): void => {
+				events.push("pause");
+			});
+
+			playable.on("stop", (): void => {
+				events.push("stop");
+			});
+
+			playable.on("seek", (): void => {
+				events.push("seek");
+			});
+
+			playable.on("durationChange", (): void => {
+				events.push("durationChange");
+			});
+
+			playable.clear();
+
+			expect(events).toEqual([]);
+		});
+
+		it("clears and detaches all descendants by default", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const grandchild: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.play();
+			child.play();
+			grandchild.loop({ independent: true });
+
+			parent.clear();
+
+			expect(parent.children).toEqual([]);
+			expect(child.children).toEqual([]);
+			expect(child.parent).toBeNull();
+			expect(grandchild.parent).toBeNull();
+
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(grandchild.state).toBe(PlaybackState.Stopped);
+
+			expect(parent.duration).toBe(0);
+			expect(child.duration).toBe(0);
+			expect(grandchild.duration).toBe(0);
+
+			expect(context.scheduler.size).toBe(0);
+		});
+
+		it("preserves the relationship with its own parent", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const grandchild: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.play();
+			child.play();
+			grandchild.play();
+
+			child.clear();
+
+			expect(parent.children).toEqual([child]);
+			expect(child.parent).toBe(parent);
+			expect(child.children).toEqual([]);
+			expect(grandchild.parent).toBeNull();
+
+			expect(parent.state).toBe(PlaybackState.Playing);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(grandchild.state).toBe(PlaybackState.Stopped);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("detaches children without clearing their own hierarchy", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const grandchild: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.play();
+			child.play();
+			grandchild.play();
+
+			advance(context.environment, 1000);
+
+			parent.clear({ cascade: false });
+
+			expect(parent.children).toEqual([]);
+			expect(child.parent).toBeNull();
+
+			expect(child.children).toEqual([grandchild]);
+			expect(grandchild.parent).toBe(child);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(grandchild.state).toBe(PlaybackState.Playing);
+
+			expect(child.currentTime).toBe(1);
+			expect(grandchild.currentTime).toBe(1);
+			expect(child.duration).toBe(5);
+			expect(context.scheduler.size).toBe(2);
+		});
+
+		it("releases inherited restrictions from preserved children", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+
+			parent.play();
+			child.play({ independent: true });
+
+			advance(context.environment, 1000);
+
+			parent.pause({ all: true });
+
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			parent.clear({ cascade: false });
+
+			advance(context.environment, 1000);
+
+			expect(child.parent).toBeNull();
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+			expect(child.isIndependent).toBe(true);
+		});
+
+		it("preserves restrictions imposed by its own parent", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+
+			parent.pause({ all: true });
+			child.clear();
+
+			child.duration = 5;
+			child.play({ independent: true });
+
+			expect(child.parent).toBe(parent);
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("clears locally originated forced pauses", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.pause({ all: true });
+			parent.clear();
+
+			parent.addChild(child);
+			child.play({ independent: true });
+
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("allows the playable to be reused", (): void => {
+			const context: PlayableTestContext = createContext();
+			const playable: Playable = context.playable;
+			const events: string[] = [];
+
+			playable.loop({ mode: "reverse" });
+			playable.clear();
+
+			playable.on("play", (): void => {
+				events.push("play");
+			});
+
+			playable.duration = 5;
+			playable.play();
+
+			advance(context.environment, 1000);
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(1);
+			expect(playable.playbackDuration).toBe(5);
+			expect(events).toEqual(["play"]);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("is idempotent", (): void => {
+			const context: PlayableTestContext = createContext();
+			const playable: Playable = context.playable;
+
+			playable.play();
+			playable.clear();
+			playable.clear();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(playable.children).toEqual([]);
+			expect(playable.parent).toBeNull();
+			expect(context.scheduler.size).toBe(0);
 		});
 	});
 });
