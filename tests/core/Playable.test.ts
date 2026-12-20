@@ -2352,4 +2352,214 @@ describe("Playable", (): void => {
 			expect(context.scheduler.size).toBe(0);
 		});
 	});
+
+	describe("reentrant playback events", (): void => {
+		it("preserves the order of reentrant lifecycle notifications", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			parent.on("play", (): void => {
+				events.push("parent:play");
+				parent.pause();
+			});
+
+			parent.on("pause", (): void => {
+				events.push("parent:pause");
+			});
+
+			child.on("play", (): void => {
+				events.push("child:play");
+			});
+
+			child.on("pause", (): void => {
+				events.push("child:pause");
+			});
+
+			child.play();
+			parent.play();
+
+			expect(events).toEqual(["parent:play", "child:play", "parent:pause", "child:pause"]);
+
+			expect(parent.state).toBe(PlaybackState.Paused);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(context.scheduler.size).toBe(0);
+		});
+
+		it("applies reentrant playback operations immediately", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const states: PlaybackState[] = [];
+
+			parent.addChild(child);
+
+			parent.on("play", (): void => {
+				parent.pause();
+
+				states.push(parent.state, child.state);
+			});
+
+			child.play();
+			parent.play();
+
+			expect(states).toEqual([PlaybackState.Paused, PlaybackState.Paused]);
+		});
+
+		it("preserves the order of reentrant seek and duration notifications", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			parent.on("play", (): void => {
+				events.push("parent:play");
+
+				child.seek(2);
+				child.duration = 7;
+			});
+
+			child.on("play", (): void => {
+				events.push("child:play");
+			});
+
+			child.on("seek", (): void => {
+				events.push("child:seek");
+			});
+
+			child.on("durationChange", (): void => {
+				events.push("child:durationChange");
+			});
+
+			child.play();
+			parent.play();
+
+			expect(events).toEqual(["parent:play", "child:play", "child:seek", "child:durationChange"]);
+
+			expect(child.currentTime).toBe(2);
+			expect(child.duration).toBe(7);
+		});
+
+		it("preserves reentrant completion notifications", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			parent.on("play", (): void => {
+				events.push("parent:play");
+				child.finish();
+			});
+
+			child.on("play", (): void => {
+				events.push("child:play");
+			});
+
+			child.on("finish", (): void => {
+				events.push("child:finish");
+			});
+
+			child.play();
+			parent.play();
+
+			expect(events).toEqual(["parent:play", "child:play", "child:finish"]);
+
+			expect(parent.state).toBe(PlaybackState.Playing);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("preserves one-shot listeners during reentrant playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			parent.once("play", (): void => {
+				parent.pause();
+			});
+
+			child.once("play", (): void => {
+				events.push("once");
+			});
+
+			child.on("play", (): void => {
+				events.push("persistent");
+			});
+
+			child.play();
+			parent.play();
+			parent.play();
+
+			expect(events).toEqual(["once", "persistent", "persistent"]);
+		});
+
+		it("invalidates pending notifications when a playable is cleared", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			child.on("play", (): void => {
+				events.push("previous");
+			});
+
+			parent.on("play", (): void => {
+				child.clear();
+				child.duration = 5;
+
+				child.on("play", (): void => {
+					events.push("new");
+				});
+
+				child.play();
+			});
+
+			child.play();
+			parent.play();
+
+			expect(events).toEqual(["new"]);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(context.scheduler.size).toBe(2);
+		});
+
+		it("preserves notification ordering across independent roots", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const unrelated: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			parent.on("play", (): void => {
+				events.push("parent:play");
+				unrelated.play();
+			});
+
+			child.on("play", (): void => {
+				events.push("child:play");
+			});
+
+			unrelated.on("play", (): void => {
+				events.push("unrelated:play");
+			});
+
+			child.play();
+			parent.play();
+
+			expect(events).toEqual(["parent:play", "child:play", "unrelated:play"]);
+		});
+	});
 });
