@@ -1491,4 +1491,317 @@ describe("Playable", (): void => {
 			expect(child.parent).toBe(parent);
 		});
 	});
+	describe("hierarchical playback", (): void => {
+		const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable =>
+			new Playable({
+				duration,
+				scheduler: context.scheduler,
+				timeSource: context.environment.timeSource
+			});
+
+		it("does not start children without a local playback request", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("suspends dependent playback while its parent is stopped", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(child);
+
+			child.on("play", (): void => {
+				events.push("play");
+			});
+
+			child.play();
+			advance(context.environment, 2000);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(0);
+			expect(context.scheduler.size).toBe(0);
+			expect(events).toEqual([]);
+
+			parent.play();
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(1);
+			expect(events).toEqual(["play"]);
+			expect(context.scheduler.size).toBe(2);
+		});
+
+		it("suspends and resumes dependent playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			parent.play();
+			child.play();
+
+			advance(context.environment, 1000);
+
+			parent.pause();
+
+			advance(context.environment, 2000);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(1);
+			expect(context.scheduler.size).toBe(0);
+
+			parent.play();
+
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+			expect(context.scheduler.size).toBe(2);
+		});
+
+		it("preserves an explicit pause during an inherited pause", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const events: string[] = [];
+
+			child.on("pause", (): void => {
+				events.push("pause");
+			});
+
+			parent.addChild(child);
+			parent.play();
+			child.play();
+			parent.pause();
+			child.pause();
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(context.scheduler.size).toBe(1);
+			expect(events).toEqual(["pause"]);
+		});
+
+		it("reconciles playback when attaching and detaching a child", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.play();
+			parent.pause();
+
+			child.play();
+
+			advance(context.environment, 1000);
+
+			parent.addChild(child);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(1);
+			expect(context.scheduler.size).toBe(0);
+
+			parent.removeChild(child);
+
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+			expect(child.parent).toBeNull();
+		});
+
+		it("preserves independent playback during an inherited pause", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			const grandchild: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.play();
+			child.play({ independent: true });
+			grandchild.play();
+
+			parent.pause();
+			advance(context.environment, 1000);
+
+			expect(parent.state).toBe(PlaybackState.Paused);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(grandchild.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(1);
+			expect(grandchild.currentTime).toBe(1);
+			expect(context.scheduler.size).toBe(2);
+		});
+
+		it("reconciles playback when independence changes", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.play({ independent: true });
+
+			expect(child.state).toBe(PlaybackState.Playing);
+
+			child.play();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(context.scheduler.size).toBe(0);
+
+			child.play({ independent: true });
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("preserves playback intent when seeking during an inherited pause", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.reverse();
+			child.seek(3);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			parent.play();
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("stops dependent descendants without affecting independent branches", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const dependent: Playable = createChild(context);
+			const independent: Playable = createChild(context);
+			const grandchild: Playable = createChild(context);
+			const events: string[] = [];
+
+			parent.addChild(dependent);
+			dependent.addChild(independent);
+			independent.addChild(grandchild);
+
+			dependent.on("pause", (): void => {
+				events.push("pause");
+			});
+
+			dependent.on("seek", (): void => {
+				events.push("seek");
+			});
+
+			dependent.on("stop", (): void => {
+				events.push("stop");
+			});
+
+			parent.play();
+			dependent.play();
+			independent.play({ independent: true });
+			grandchild.play();
+
+			advance(context.environment, 1000);
+
+			parent.stop();
+
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(dependent.state).toBe(PlaybackState.Stopped);
+			expect(dependent.currentTime).toBe(0);
+			expect(independent.state).toBe(PlaybackState.Playing);
+			expect(grandchild.state).toBe(PlaybackState.Playing);
+			expect(context.scheduler.size).toBe(2);
+			expect(events).toEqual(["stop"]);
+		});
+
+		it("cancels pending playback when stopping an already stopped parent", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.play();
+
+			parent.stop();
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("prevents dependent playback from advancing after parent completion", (): void => {
+			const context: PlayableTestContext = createContext(2);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			parent.play();
+			child.loop();
+
+			advance(context.environment, 2000);
+
+			expect(parent.state).toBe(PlaybackState.Finished);
+			expect(child.state).not.toBe(PlaybackState.Playing);
+			expect(context.scheduler.size).toBe(0);
+		});
+
+		it("does not resume a finished child", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+
+			parent.addChild(child);
+			child.play();
+			child.finish();
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+			expect(context.scheduler.size).toBe(1);
+		});
+
+		it("reconciles descendant states before notifying a parent transition", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context);
+			let observedState: PlaybackState | null = null;
+
+			parent.addChild(child);
+			parent.play();
+			child.play();
+
+			parent.on("pause", (): void => {
+				observedState = child.state;
+			});
+
+			parent.pause();
+
+			expect(observedState).toBe(PlaybackState.Paused);
+		});
+
+		it("finishes zero-duration playback when its inherited restriction is removed", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 0);
+
+			parent.addChild(child);
+			child.play();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(context.scheduler.size).toBe(1);
+		});
+	});
 });
