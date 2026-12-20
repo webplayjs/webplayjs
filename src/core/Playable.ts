@@ -6,6 +6,7 @@ import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
 import type { PlayableOptions } from "@/interfaces/PlayableOptions";
 import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
+import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
@@ -177,34 +178,49 @@ export class Playable {
 	}
 
 	/**
-	 * Pauses playback and preserves the current timeline position.
+	 * Pauses local playback and preserves the current timeline position.
 	 *
-	 * Has no effect if the playable is not playing.
+	 * Cancels the local playback intent even when playback is already
+	 * suspended by a parent.
 	 */
 	public pause(): void {
-		if (this.pausePlayback()) {
-			this.events.emit("pause");
+		if (this.playbackIntent !== PlaybackState.Playing) {
+			return;
 		}
+
+		this.playbackIntent = PlaybackState.Paused;
+
+		if (!this.pausePlayback()) {
+			return;
+		}
+
+		const transitions: PlaybackTransition[] = [
+			{
+				playable: this,
+				event: "pause"
+			}
+		];
+
+		this.reconcileChildrenPlayback(transitions);
+
+		Playable.emitPlaybackTransitions(transitions);
 	}
 
 	/**
 	 * Stops playback and restores the initial timeline position.
 	 *
-	 * Has no effect if the playable is already stopped.
+	 * Dependent descendants are also stopped.
 	 */
 	public stop(): void {
-		if (this.playbackState === PlaybackState.Stopped) {
-			return;
-		}
+		const transitions: PlaybackTransition[] = [];
 
-		this.pausePlayback();
-		this.seekPlayback(INITIAL_TIME);
+		this.stopPlayback(transitions);
 
-		this.events.emit("stop");
+		Playable.emitPlaybackTransitions(transitions);
 	}
 
 	/**
-	 * Completes playback immediately at its final position.
+	 * Completes playback immediately at its terminal timeline position.
 	 *
 	 * Infinite playback completes at the end of its current iteration.
 	 */
@@ -226,15 +242,24 @@ export class Playable {
 		);
 
 		this.clock.pause();
-		this.clock.seek(finalTime);
 
-		this.positionSnapshot = finalPosition;
+		this.applyPlaybackPosition(finalPosition, finalTime);
 
 		this.cancelUpdate();
 
+		this.playbackIntent = PlaybackState.Finished;
 		this.playbackState = PlaybackState.Finished;
 
-		this.events.emit("finish");
+		const transitions: PlaybackTransition[] = [
+			{
+				playable: this,
+				event: "finish"
+			}
+		];
+
+		this.reconcileChildrenPlayback(transitions);
+
+		Playable.emitPlaybackTransitions(transitions);
 	}
 
 	/**
@@ -356,6 +381,8 @@ export class Playable {
 
 		this.childPlayables.add(child);
 		child.parentPlayable = this;
+
+		child.synchronizePlayback();
 	}
 
 	/**
@@ -371,6 +398,8 @@ export class Playable {
 		}
 
 		child.parentPlayable = null;
+
+		child.synchronizePlayback();
 	}
 
 	private readonly clock: Clock;
@@ -378,6 +407,7 @@ export class Playable {
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 
 	private playbackState: PlaybackState = PlaybackState.Stopped;
+	private playbackIntent: PlaybackState = PlaybackState.Stopped;
 	private playbackMode: LoopMode = NORMAL_MODE;
 	private independent: boolean = DEFAULT_INDEPENDENT;
 	private iterations: number = SINGLE_ITERATION;
@@ -419,17 +449,19 @@ export class Playable {
 
 	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
 		const playbackDuration: number = getPlaybackDuration(this.durationTime, iterations);
-
 		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
 
 		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
 
-		if (this.playbackState === PlaybackState.Playing && !configurationChanged) {
+		if (this.playbackIntent === PlaybackState.Playing && !configurationChanged) {
+			this.synchronizePlayback();
+
 			return;
 		}
 
-		if (this.playbackState === PlaybackState.Stopped || this.playbackState === PlaybackState.Finished) {
+		if (this.playbackIntent === PlaybackState.Stopped || this.playbackIntent === PlaybackState.Finished) {
 			this.clock.reset();
+			this.positionSnapshot = null;
 		} else if (configurationChanged) {
 			this.clock.seek(
 				this.getElapsedTimeForPosition({
@@ -438,26 +470,29 @@ export class Playable {
 					isReversed: mode === REVERSE_MODE
 				})
 			);
+
+			this.positionSnapshot = null;
 		}
+
+		const wasPlaying: boolean = this.playbackState === PlaybackState.Playing;
+		const transitions: PlaybackTransition[] = [];
 
 		this.playbackMode = mode;
 		this.iterations = iterations;
 		this.playbackDurationTime = playbackDuration;
-		this.positionSnapshot = null;
+		this.playbackIntent = PlaybackState.Playing;
 
-		if (this.playbackState !== PlaybackState.Playing) {
-			this.subscriptionId = this.scheduler.subscribe((): void => {
-				this.update();
-			});
+		this.reconcilePlayback(transitions);
 
-			this.clock.start();
-			this.playbackState = PlaybackState.Playing;
-
-			this.events.emit("play");
-		}
+		Playable.emitPlaybackTransitions(transitions);
 
 		this.notifyDurationChange();
-		this.update();
+
+		Playable.updateStartedPlayables(transitions);
+
+		if (wasPlaying) {
+			this.update();
+		}
 	}
 
 	private notifyDurationChange(): void {
@@ -512,17 +547,122 @@ export class Playable {
 			this.iterations,
 			this.playbackMode
 		);
-		const isPlaying: boolean = this.playbackState === PlaybackState.Playing;
+
+		const isPlaybackRequested: boolean = this.playbackIntent === PlaybackState.Playing;
 		const isInitial: boolean = time === INITIAL_TIME;
-		const elapsedTime: number = !isPlaying && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
 
-		this.clock.seek(elapsedTime);
-		this.positionSnapshot = position;
+		const elapsedTime: number =
+			!isPlaybackRequested && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
 
-		if (!isPlaying) {
-			this.playbackState = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
+		this.applyPlaybackPosition(position, elapsedTime);
+
+		if (!isPlaybackRequested) {
+			this.playbackIntent = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
+			this.playbackState = this.playbackIntent;
 		}
 
 		return position;
+	}
+
+	private applyPlaybackPosition(position: PlaybackPosition, elapsedTime: number): void {
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = position;
+	}
+
+	private get canAdvancePlayback(): boolean {
+		return (
+			this.independent ||
+			this.parentPlayable === null ||
+			this.parentPlayable.playbackState === PlaybackState.Playing
+		);
+	}
+
+	private reconcilePlayback(transitions: PlaybackTransition[]): void {
+		if (this.playbackIntent !== PlaybackState.Playing) {
+			return;
+		}
+
+		if (!this.canAdvancePlayback) {
+			if (this.pausePlayback()) {
+				transitions.push({
+					playable: this,
+					event: "pause"
+				});
+
+				this.reconcileChildrenPlayback(transitions);
+			} else {
+				this.playbackState = PlaybackState.Paused;
+			}
+
+			return;
+		}
+
+		if (this.playbackState === PlaybackState.Playing) {
+			return;
+		}
+
+		this.subscriptionId = this.scheduler.subscribe((): void => {
+			this.update();
+		});
+
+		this.clock.start();
+		this.playbackState = PlaybackState.Playing;
+
+		transitions.push({
+			playable: this,
+			event: "play"
+		});
+
+		this.reconcileChildrenPlayback(transitions);
+	}
+
+	private reconcileChildrenPlayback(transitions: PlaybackTransition[]): void {
+		for (const child of this.childPlayables) {
+			child.reconcilePlayback(transitions);
+		}
+	}
+
+	private static emitPlaybackTransitions(transitions: readonly PlaybackTransition[]): void {
+		for (const transition of transitions) {
+			transition.playable.events.emit(transition.event);
+		}
+	}
+
+	private static updateStartedPlayables(transitions: readonly PlaybackTransition[]): void {
+		for (const transition of transitions) {
+			if (transition.event === "play") {
+				transition.playable.update();
+			}
+		}
+	}
+
+	private synchronizePlayback(): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.reconcilePlayback(transitions);
+
+		Playable.emitPlaybackTransitions(transitions);
+		Playable.updateStartedPlayables(transitions);
+	}
+
+	private stopPlayback(transitions: PlaybackTransition[]): void {
+		if (this.playbackIntent !== PlaybackState.Stopped) {
+			this.pausePlayback();
+
+			this.playbackIntent = PlaybackState.Stopped;
+
+			this.seekPlayback(INITIAL_TIME);
+
+			transitions.push({
+				playable: this,
+				event: "stop"
+			});
+		}
+
+		for (const child of this.childPlayables) {
+			if (!child.independent) {
+				child.stopPlayback(transitions);
+			}
+		}
 	}
 }
