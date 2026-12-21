@@ -12,9 +12,15 @@ const REVERSE_MODE: LoopMode = "reverse";
 const PING_PONG_MODE: LoopMode = "pingPong";
 const NORMAL_MODE: LoopMode = "normal";
 
-const isReverseIteration = (mode: LoopMode, iterationIndex: number): boolean => {
-	return mode === REVERSE_MODE || (mode === PING_PONG_MODE && iterationIndex % DIRECTION_PERIOD === REVERSE_PARITY);
-};
+/**
+ * Determines whether a playback iteration proceeds backwards.
+ *
+ * @param mode - The configured playback direction mode.
+ * @param iterationIndex - The zero-based iteration index.
+ * @returns Whether the iteration is reversed.
+ */
+export const isReverseIteration = (mode: LoopMode, iterationIndex: number): boolean =>
+	mode === REVERSE_MODE || (mode === PING_PONG_MODE && iterationIndex % DIRECTION_PERIOD === REVERSE_PARITY);
 
 /**
  * Validates the number of playback iterations.

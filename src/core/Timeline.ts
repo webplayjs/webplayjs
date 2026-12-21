@@ -217,6 +217,13 @@ export class Timeline {
 		this.durationDirty = false;
 	}
 
+	/**
+	 * Returns the greatest identifier assigned to a timeline registration.
+	 */
+	public get lastRegistrationId(): number {
+		return this.nextId - INDEX_INCREMENT;
+	}
+
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
 	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
 
