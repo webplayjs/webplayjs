@@ -1,0 +1,246 @@
+import { TimelineActionType } from "@/enums/TimelineActionType";
+import type { TimelineBucket } from "@/interfaces/TimelineBucket";
+import type { TimelineEntry } from "@/interfaces/TimelineEntry";
+import type { TimelineAction } from "@/types/TimelineAction";
+
+const INITIAL_TIME: number = 0;
+const INITIAL_IDENTIFIER: number = 1;
+const INITIAL_INDEX: number = 0;
+const EMPTY_SIZE: number = 0;
+const INDEX_INCREMENT: number = 1;
+const BINARY_SEARCH_DIVISOR: number = 2;
+
+/**
+ * Stores and indexes programmed temporal actions.
+ *
+ * All temporal positions are expressed in milliseconds.
+ */
+export class Timeline {
+	/**
+	 * Returns the number of registered actions.
+	 */
+	public get size(): number {
+		return this.entryBuckets.size;
+	}
+
+	/**
+	 * Returns the greatest registered temporal position in milliseconds.
+	 */
+	public get duration(): number {
+		const times: readonly number[] = this.getOrderedTimes();
+
+		return times[times.length - INDEX_INCREMENT] ?? INITIAL_TIME;
+	}
+
+	/**
+	 * Registers an action at a temporal position.
+	 *
+	 * @param time - The temporal position in milliseconds.
+	 * @param action - The action to register.
+	 * @returns The unique identifier assigned to the action.
+	 * @throws {RangeError} If the time is invalid or the identifier limit is exceeded.
+	 */
+	public register(time: number, action: TimelineAction): number {
+		this.validateTime(time);
+
+		if (!Number.isSafeInteger(this.nextId)) {
+			throw new RangeError("Timeline identifier limit exceeded.");
+		}
+
+		const id: number = this.nextId++;
+		const entry: TimelineEntry = {
+			id,
+			time,
+			action
+		};
+
+		let bucket: TimelineBucket | undefined = this.buckets.get(time);
+
+		if (bucket === undefined) {
+			bucket = {
+				time,
+				entries: new Map()
+			};
+
+			this.buckets.set(time, bucket);
+			this.timesDirty = true;
+		}
+
+		bucket.entries.set(id, entry);
+		this.entryBuckets.set(id, bucket);
+
+		return id;
+	}
+
+	/**
+	 * Returns the entry associated with an identifier.
+	 *
+	 * @param id - The entry identifier.
+	 * @returns The registered entry, or undefined if it does not exist.
+	 */
+	public getEntry(id: number): TimelineEntry | undefined {
+		return this.entryBuckets.get(id)?.entries.get(id);
+	}
+
+	/**
+	 * Returns a snapshot of the entries registered at a temporal position.
+	 *
+	 * Entries preserve their registration order.
+	 *
+	 * @param time - The temporal position in milliseconds.
+	 * @returns The entries registered at the specified position.
+	 */
+	public getEntriesAt(time: number): readonly TimelineEntry[] {
+		this.validateTime(time);
+
+		const bucket: TimelineBucket | undefined = this.buckets.get(time);
+
+		return bucket === undefined ? [] : Array.from(bucket.entries.values());
+	}
+
+	/**
+	 * Returns entries crossed between two temporal positions.
+	 *
+	 * The previous position is excluded and the current position is included.
+	 * Entries at the same position preserve their registration order.
+	 *
+	 * @param previousTime - The previous position in milliseconds.
+	 * @param currentTime - The current position in milliseconds.
+	 * @returns A snapshot of crossed entries in traversal order.
+	 */
+	public getEntriesBetween(previousTime: number, currentTime: number): readonly TimelineEntry[] {
+		this.validateTime(previousTime);
+		this.validateTime(currentTime);
+
+		const forward: boolean = previousTime <= currentTime;
+		const startTime: number = forward ? previousTime : currentTime;
+		const endTime: number = forward ? currentTime : previousTime;
+
+		const startIndex: number = this.findIndex(startTime, forward);
+		const endIndex: number = this.findIndex(endTime, forward);
+
+		const times: number[] = this.getOrderedTimes().slice(startIndex, endIndex);
+
+		if (!forward) {
+			times.reverse();
+		}
+
+		return times.flatMap((time): readonly TimelineEntry[] => this.getEntriesAt(time));
+	}
+
+	/**
+	 * Returns the next registered temporal position in the traversal direction.
+	 *
+	 * The supplied position is excluded.
+	 *
+	 * @param time - The current position in milliseconds.
+	 * @param reversed - Whether traversal proceeds backwards.
+	 * @returns The next position, or null when no position remains.
+	 */
+	public getNextTime(time: number, reversed: boolean = false): number | null {
+		this.validateTime(time);
+
+		const index: number = reversed ? this.findIndex(time, false) - INDEX_INCREMENT : this.findIndex(time, true);
+
+		return this.getOrderedTimes()[index] ?? null;
+	}
+
+	/**
+	 * Removes a registered action.
+	 *
+	 * @param id - The entry identifier.
+	 * @returns Whether an entry was removed.
+	 */
+	public remove(id: number): boolean {
+		const bucket: TimelineBucket | undefined = this.entryBuckets.get(id);
+
+		if (bucket === undefined) {
+			return false;
+		}
+
+		bucket.entries.delete(id);
+		this.entryBuckets.delete(id);
+
+		if (bucket.entries.size === EMPTY_SIZE) {
+			this.buckets.delete(bucket.time);
+			this.timesDirty = true;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Removes actions registered at a temporal position.
+	 *
+	 * @param time - The temporal position in milliseconds.
+	 * @param markersOnly - Whether only marker actions should be removed.
+	 */
+	public clearAt(time: number, markersOnly: boolean = false): void {
+		this.validateTime(time);
+
+		const bucket: TimelineBucket | undefined = this.buckets.get(time);
+
+		if (bucket === undefined) {
+			return;
+		}
+
+		for (const entry of bucket.entries.values()) {
+			if (!markersOnly || entry.action.type === TimelineActionType.Marker) {
+				this.remove(entry.id);
+			}
+		}
+	}
+
+	/**
+	 * Removes all registered actions and cached temporal positions.
+	 */
+	public clear(): void {
+		this.buckets.clear();
+		this.entryBuckets.clear();
+
+		this.orderedTimes = [];
+		this.timesDirty = false;
+	}
+
+	private readonly buckets: Map<number, TimelineBucket> = new Map();
+	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
+
+	private orderedTimes: number[] = [];
+	private timesDirty: boolean = false;
+	private nextId: number = INITIAL_IDENTIFIER;
+
+	private getOrderedTimes(): readonly number[] {
+		if (this.timesDirty) {
+			this.orderedTimes = Array.from(this.buckets.keys()).sort((a, b): number => a - b);
+			this.timesDirty = false;
+		}
+
+		return this.orderedTimes;
+	}
+
+	private findIndex(time: number, after: boolean): number {
+		const times: readonly number[] = this.getOrderedTimes();
+
+		let start: number = INITIAL_INDEX;
+		let end: number = times.length;
+
+		while (start < end) {
+			const middle: number = Math.floor((start + end) / BINARY_SEARCH_DIVISOR);
+			const middleTime: number = times[middle] as number;
+
+			if (middleTime < time || (after && middleTime === time)) {
+				start = middle + INDEX_INCREMENT;
+			} else {
+				end = middle;
+			}
+		}
+
+		return start;
+	}
+
+	private validateTime(time: number): void {
+		if (!Number.isFinite(time) || time < INITIAL_TIME) {
+			throw new RangeError("Invalid timeline position.");
+		}
+	}
+}
