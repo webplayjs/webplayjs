@@ -23,10 +23,11 @@ const createContext = (duration: TimeValue = 5): PlayableTestContext => {
 	});
 
 	const playable: Playable = new Playable({
-		duration,
 		scheduler,
 		timeSource: environment.timeSource
 	});
+
+	playable.at(duration);
 
 	return {
 		playable,
@@ -51,17 +52,6 @@ describe("Playable", (): void => {
 			expect(playable.duration).toBe(0);
 			expect(playable.playbackDuration).toBe(0);
 			expect(playable.isIndependent).toBe(false);
-		});
-
-		it("accepts a custom duration", (): void => {
-			const { playable }: PlayableTestContext = createContext("1m 30s");
-
-			expect(playable.duration).toBe(90);
-			expect(playable.playbackDuration).toBe(90);
-		});
-
-		it("rejects negative durations", (): void => {
-			expect(() => createContext(-1)).toThrow(RangeError);
 		});
 	});
 
@@ -200,10 +190,11 @@ describe("Playable", (): void => {
 			const { playable, scheduler, environment }: PlayableTestContext = createContext();
 
 			const other: Playable = new Playable({
-				duration: 5,
 				scheduler,
 				timeSource: environment.timeSource
 			});
+
+			other.at(5);
 
 			playable.play();
 			other.play();
@@ -267,7 +258,7 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			playable.finish();
-			playable.duration = 10;
+			playable.at(10);
 			playable.finish();
 
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -279,7 +270,7 @@ describe("Playable", (): void => {
 		it("updates the duration without starting playback", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
-			playable.duration = "10s";
+			playable.at("10s");
 
 			expect(playable.duration).toBe(10);
 			expect(playable.playbackDuration).toBe(10);
@@ -292,7 +283,7 @@ describe("Playable", (): void => {
 			playable.play();
 			advance(environment, 2000);
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.duration).toBe(10);
@@ -300,13 +291,19 @@ describe("Playable", (): void => {
 			expect(scheduler.size).toBe(1);
 		});
 
-		it("finishes when a reduced duration is below the current position", (): void => {
+		it("finishes on the next evaluation when the duration falls below the current position", (): void => {
 			const { playable, environment }: PlayableTestContext = createContext();
 
 			playable.play();
 			advance(environment, 3000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Playing);
+
+			advance(environment, 0);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -319,7 +316,8 @@ describe("Playable", (): void => {
 			advance(environment, 3000);
 			playable.pause();
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Paused);
@@ -329,7 +327,7 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			playable.finish();
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(5);
 			expect(playable.duration).toBe(10);
@@ -345,9 +343,9 @@ describe("Playable", (): void => {
 				durations.push([duration, playbackDuration]);
 			});
 
-			playable.duration = 10;
-			playable.duration = "10s";
-			playable.duration = 15;
+			playable.at(10);
+			playable.at("10s");
+			playable.at(15);
 
 			expect(durations).toEqual([
 				[10, 10],
@@ -359,10 +357,35 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			expect(() => {
-				playable.duration = -1;
+				playable.at(-1);
 			}).toThrow(RangeError);
 
 			expect(playable.duration).toBe(5);
+		});
+
+		it("accepts a custom duration", (): void => {
+			const { playable }: PlayableTestContext = createContext("1m 30s");
+
+			expect(playable.duration).toBe(90);
+			expect(playable.playbackDuration).toBe(90);
+		});
+
+		it("rejects negative durations", (): void => {
+			expect(() => createContext(-1)).toThrow(RangeError);
+		});
+
+		it("rejects timeline registrations that exceed the supported playback duration", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 2 });
+			playable.pause();
+
+			expect(() => playable.atMillis(Number.MAX_VALUE)).toThrow(RangeError);
+
+			playable.at(6);
+
+			expect(playable.duration).toBe(6);
+			expect(playable.playbackDuration).toBe(12);
 		});
 	});
 
@@ -607,7 +630,7 @@ describe("Playable", (): void => {
 			playable.reverse();
 			advance(environment, 1000);
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(4);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -623,7 +646,8 @@ describe("Playable", (): void => {
 			playable.reverse();
 			advance(environment, 1000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -635,7 +659,7 @@ describe("Playable", (): void => {
 			playable.reverse();
 			playable.finish();
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(0);
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -910,7 +934,7 @@ describe("Playable", (): void => {
 			playable.loop({ iterations: 3 });
 			advance(environment, 12000);
 
-			playable.duration = 7;
+			playable.at(7);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.playbackDuration).toBe(21);
@@ -929,7 +953,7 @@ describe("Playable", (): void => {
 			advance(environment, 7000);
 			playable.pause();
 
-			playable.duration = 6;
+			playable.at(6);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.playbackDuration).toBe(18);
@@ -947,7 +971,8 @@ describe("Playable", (): void => {
 			playable.loop();
 			advance(environment, 4000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(0);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -984,7 +1009,7 @@ describe("Playable", (): void => {
 			});
 
 			playable.once("play", (): void => {
-				playable.duration = 10;
+				playable.at(10);
 			});
 
 			playable.loop({ iterations: 3 });
@@ -1492,12 +1517,16 @@ describe("Playable", (): void => {
 		});
 	});
 
-	const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable =>
-		new Playable({
-			duration,
+	const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable => {
+		const child: Playable = new Playable({
 			scheduler: context.scheduler,
 			timeSource: context.environment.timeSource
 		});
+
+		child.at(duration);
+
+		return child;
+	};
 
 	describe("hierarchical playback", (): void => {
 		it("does not start children without a local playback request", (): void => {
@@ -2128,7 +2157,7 @@ describe("Playable", (): void => {
 			});
 
 			playable.clear();
-			playable.duration = 5;
+			playable.at(5);
 			playable.play();
 
 			expect(events).toEqual([]);
@@ -2286,7 +2315,7 @@ describe("Playable", (): void => {
 			parent.pause({ all: true });
 			child.clear();
 
-			child.duration = 5;
+			child.at(5);
 			child.play({ independent: true });
 
 			expect(child.parent).toBe(parent);
@@ -2324,7 +2353,7 @@ describe("Playable", (): void => {
 				events.push("play");
 			});
 
-			playable.duration = 5;
+			playable.at(5);
 			playable.play();
 
 			advance(context.environment, 1000);
@@ -2421,7 +2450,7 @@ describe("Playable", (): void => {
 				events.push("parent:play");
 
 				child.seek(2);
-				child.duration = 7;
+				child.at(7);
 			});
 
 			child.on("play", (): void => {
@@ -2517,7 +2546,7 @@ describe("Playable", (): void => {
 
 			parent.on("play", (): void => {
 				child.clear();
-				child.duration = 5;
+				child.at(5);
 
 				child.on("play", (): void => {
 					events.push("new");

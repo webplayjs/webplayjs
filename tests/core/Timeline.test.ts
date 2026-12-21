@@ -107,6 +107,33 @@ describe("Timeline", (): void => {
 
 			expect(timeline.duration).toBe(3000);
 		});
+
+		it("recalculates the greatest position after deferred mutations", (): void => {
+			const timeline: Timeline = new Timeline();
+			const lastId: number = timeline.register(5000, MARKER);
+
+			timeline.register(1000, MARKER);
+
+			expect(timeline.duration).toBe(5000);
+
+			timeline.remove(lastId);
+			timeline.register(3000, MARKER);
+			timeline.register(2000, MARKER);
+
+			expect(timeline.duration).toBe(3000);
+			expect(timeline.getNextTime(0)).toBe(1000);
+		});
+
+		it("preserves the maximum position when another position is removed", (): void => {
+			const timeline: Timeline = new Timeline();
+			const firstId: number = timeline.register(1000, MARKER);
+
+			timeline.register(5000, MARKER);
+
+			timeline.remove(firstId);
+
+			expect(timeline.duration).toBe(5000);
+		});
 	});
 
 	describe("getEntry", (): void => {

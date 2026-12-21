@@ -43,10 +43,11 @@ const createFixture = (size: number, branchingFactor: number): PlayableBenchmark
 	});
 
 	const root: Playable = new Playable({
-		duration: PLAYBACK_DURATION,
 		scheduler,
 		timeSource: environment.timeSource
 	});
+
+	root.at(PLAYBACK_DURATION);
 
 	const nodes: Playable[] = [root];
 	const edges: PlayableEdge[] = [];
@@ -59,10 +60,11 @@ const createFixture = (size: number, branchingFactor: number): PlayableBenchmark
 		}
 
 		const child: Playable = new Playable({
-			duration: PLAYBACK_DURATION,
 			scheduler,
 			timeSource: environment.timeSource
 		});
+
+		child.at(PLAYBACK_DURATION);
 
 		nodes.push(child);
 		edges.push({ parent, child });
@@ -105,10 +107,12 @@ const createPlayingFixture = (
 };
 
 const restoreDurations = (fixture: PlayableBenchmarkFixture): void => {
-	fixture.root.duration = PLAYBACK_DURATION;
+	fixture.root.clearAt(PLAYBACK_DURATION, { markersOnly: true });
+	fixture.root.at(PLAYBACK_DURATION);
 
 	for (const edge of fixture.edges) {
-		edge.child.duration = PLAYBACK_DURATION;
+		edge.child.clearAt(PLAYBACK_DURATION, { markersOnly: true });
+		edge.child.at(PLAYBACK_DURATION);
 	}
 };
 

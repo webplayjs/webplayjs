@@ -22,12 +22,16 @@ const createContext = (): PlayableCoreContext => {
 	return { environment, scheduler };
 };
 
-const createPlayable = (context: PlayableCoreContext, duration: TimeValue): Playable =>
-	new Playable({
-		duration,
+const createPlayable = (context: PlayableCoreContext, duration: TimeValue): Playable => {
+	const playable: Playable = new Playable({
 		scheduler: context.scheduler,
 		timeSource: context.environment.timeSource
 	});
+
+	playable.at(duration);
+
+	return playable;
+};
 
 const advanceFrame = (context: PlayableCoreContext, milliseconds: number): void => {
 	context.environment.advanceTime(milliseconds);
