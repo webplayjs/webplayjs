@@ -1,3 +1,4 @@
+import type { Playable } from "@/core/Playable";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineBucket } from "@/interfaces/TimelineBucket";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
@@ -77,6 +78,18 @@ export class Timeline {
 
 		bucket.entries.set(id, entry);
 		this.entryBuckets.set(id, bucket);
+
+		if (action.type === TimelineActionType.Child) {
+			let identifiers: Set<number> | undefined = this.childEntries.get(action.child);
+
+			if (identifiers === undefined) {
+				identifiers = new Set();
+
+				this.childEntries.set(action.child, identifiers);
+			}
+
+			identifiers.add(id);
+		}
 
 		return id;
 	}
@@ -167,6 +180,18 @@ export class Timeline {
 			return false;
 		}
 
+		const entry: TimelineEntry = bucket.entries.get(id) as TimelineEntry;
+
+		if (entry.action.type === TimelineActionType.Child) {
+			const identifiers: Set<number> = this.childEntries.get(entry.action.child) as Set<number>;
+
+			identifiers.delete(id);
+
+			if (identifiers.size === EMPTY_SIZE) {
+				this.childEntries.delete(entry.action.child);
+			}
+		}
+
 		bucket.entries.delete(id);
 		this.entryBuckets.delete(id);
 
@@ -180,6 +205,23 @@ export class Timeline {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Removes all scheduled playback instructions targeting a child.
+	 *
+	 * @param child - The child whose instructions should be removed.
+	 */
+	public removeChildActions(child: Playable): void {
+		const identifiers: Set<number> | undefined = this.childEntries.get(child);
+
+		if (identifiers === undefined) {
+			return;
+		}
+
+		for (const id of identifiers) {
+			this.remove(id);
+		}
 	}
 
 	/**
@@ -210,6 +252,7 @@ export class Timeline {
 	public clear(): void {
 		this.buckets.clear();
 		this.entryBuckets.clear();
+		this.childEntries.clear();
 
 		this.orderedTimes = [];
 		this.timesDirty = false;
@@ -226,6 +269,7 @@ export class Timeline {
 
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
 	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
+	private readonly childEntries: Map<Playable, Set<number>> = new Map();
 
 	private orderedTimes: number[] = [];
 	private timesDirty: boolean = false;

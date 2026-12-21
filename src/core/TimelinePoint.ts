@@ -1,8 +1,19 @@
 import type { Playable } from "@/core/Playable";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { LoopOptions } from "@/interfaces/LoopOptions";
+import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
+import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { LoopMode } from "@/types/LoopMode";
 import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
+import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
 import type { TimeValue } from "@/types/TimeValue";
+import { normalizeIterations, normalizeLoopMode } from "@/utils/playbackPosition";
+import { normalizeMillis, toMillis } from "@/utils/timeConversion";
+
+const DEFAULT_LOOP_ITERATIONS: number = Infinity;
+const DEFAULT_LOOP_MODE: LoopMode = "normal";
 
 /**
  * Represents an immutable temporal reference within a playable.
@@ -65,6 +76,117 @@ export class TimelinePoint {
 		return this.playable.atMillis(time, callback);
 	}
 
+	/**
+	 * Schedules forward playback of a direct child.
+	 *
+	 * @param child - The child playable to start or resume.
+	 * @param options - The playback options.
+	 * @returns This temporal reference.
+	 */
+	public play(child: Playable, options: PlayOptions = {}): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Play,
+			independent: options.independent ?? false
+		});
+	}
+
+	/**
+	 * Schedules reverse playback of a direct child.
+	 *
+	 * @param child - The child playable to reverse.
+	 * @param options - The playback options.
+	 * @returns This temporal reference.
+	 */
+	public reverse(child: Playable, options: PlayOptions = {}): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Reverse,
+			independent: options.independent ?? false
+		});
+	}
+
+	/**
+	 * Schedules repeated playback of a direct child.
+	 *
+	 * @param child - The child playable to loop.
+	 * @param options - The loop configuration.
+	 * @returns This temporal reference.
+	 */
+	public loop(child: Playable, options: LoopOptions = {}): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Loop,
+			independent: options.independent ?? false,
+			iterations: normalizeIterations(options.iterations ?? DEFAULT_LOOP_ITERATIONS),
+			mode: normalizeLoopMode(options.mode ?? DEFAULT_LOOP_MODE)
+		});
+	}
+
+	/**
+	 * Schedules a pause operation on a direct child.
+	 *
+	 * @param child - The child playable to pause.
+	 * @param options - The propagation scope of the operation.
+	 * @returns This temporal reference.
+	 */
+	public pause(child: Playable, options: PlaybackScopeOptions = {}): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Pause,
+			all: options.all ?? false
+		});
+	}
+
+	/**
+	 * Schedules a stop operation on a direct child.
+	 *
+	 * @param child - The child playable to stop.
+	 * @param options - The propagation scope of the operation.
+	 * @returns This temporal reference.
+	 */
+	public stop(child: Playable, options: PlaybackScopeOptions = {}): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Stop,
+			all: options.all ?? false
+		});
+	}
+
+	/**
+	 * Schedules a seek operation on a direct child.
+	 *
+	 * Numeric values are expressed in seconds.
+	 *
+	 * @param child - The child playable to reposition.
+	 * @param time - The target position.
+	 * @returns This temporal reference.
+	 */
+	public seek(child: Playable, time: TimeValue): TimelinePoint {
+		return this.seekMillis(child, toMillis(time));
+	}
+
+	/**
+	 * Schedules a seek operation on a direct child using milliseconds.
+	 *
+	 * @param child - The child playable to reposition.
+	 * @param time - The target position in milliseconds.
+	 * @returns This temporal reference.
+	 */
+	public seekMillis(child: Playable, time: number): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Seek,
+			time: normalizeMillis(time)
+		});
+	}
+
+	/**
+	 * Schedules a finish operation on a direct child.
+	 *
+	 * @param child - The child playable to finish.
+	 * @returns This temporal reference.
+	 */
+	public finish(child: Playable): TimelinePoint {
+		return this.addChildCommand(child, {
+			operation: TimelineChildOperation.Finish
+		});
+	}
+
 	private addTrigger(callback: TimelineCallback, once: boolean): TimelinePoint {
 		if (typeof callback !== "function") {
 			throw new TypeError("Timeline callback must be a function.");
@@ -74,6 +196,16 @@ export class TimelinePoint {
 			type: TimelineActionType.Trigger,
 			callback,
 			once
+		});
+
+		return this;
+	}
+
+	private addChildCommand(child: Playable, command: TimelineChildCommand): TimelinePoint {
+		this.registerAction({
+			type: TimelineActionType.Child,
+			child,
+			command
 		});
 
 		return this;

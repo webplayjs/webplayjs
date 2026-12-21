@@ -463,11 +463,11 @@ export class Playable {
 	}
 
 	/**
-	 * Removes a direct child from this playable.
+	 * Removes a direct child and its scheduled playback instructions.
 	 *
-	 * Has no effect if the playable is not a direct child.
+	 * Preserves the child's local playback configuration.
 	 *
-	 * @param child - The playable to remove.
+	 * @param child - The child playable to remove.
 	 */
 	public removeChild(child: Playable): void {
 		if (!this.childPlayables.delete(child)) {
@@ -475,6 +475,9 @@ export class Playable {
 		}
 
 		child.parentPlayable = null;
+
+		this.timeline.removeChildActions(child);
+		this.synchronizeDuration();
 
 		child.synchronizePlayback();
 	}
@@ -715,6 +718,9 @@ export class Playable {
 	}
 
 	private registerTimelineAction(time: number, action: TimelineAction): number {
+		if (action.type === TimelineActionType.Child && !this.childPlayables.has(action.child)) {
+			throw new Error("Target playable must be a direct child.");
+		}
 		if (time > this.durationTime) {
 			getPlaybackDuration(time, this.iterations);
 		}
