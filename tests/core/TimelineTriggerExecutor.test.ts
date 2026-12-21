@@ -231,6 +231,24 @@ describe("TimelineTriggerExecutor", (): void => {
 
 			expect(order).toEqual(["start", "next", "end"]);
 		});
+
+		it("prevents synchronous recursive execution of a persistent registration", (): void => {
+			const timeline: Timeline = new Timeline();
+			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			const id: number = registerTrigger(timeline, (): void => {
+				count++;
+				executor.execute(id, playable);
+			});
+
+			executor.execute(id, playable);
+			executor.execute(id, playable);
+
+			expect(count).toBe(2);
+		});
 	});
 
 	describe("error isolation", (): void => {

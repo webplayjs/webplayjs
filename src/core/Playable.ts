@@ -179,6 +179,7 @@ export class Playable {
 	 * Stops playback and restores the initial timeline position.
 	 *
 	 * Dependent descendants are stopped by default.
+	 * Initial triggers are executed for playables that transition to the stopped state.
 	 *
 	 * @param options - The scope of the stop operation.
 	 */
@@ -187,7 +188,15 @@ export class Playable {
 
 		this.stopPlayback(transitions, options.all ?? false);
 
+		const executions: (() => void)[] = transitions.map((transition): (() => void) =>
+			transition.playable.createPointExecution(transition.playable.traversedPosition)
+		);
+
 		Playable.emitPlaybackTransitions(transitions);
+
+		for (const execute of executions) {
+			execute();
+		}
 	}
 
 	/**
@@ -251,6 +260,9 @@ export class Playable {
 	 *
 	 * Positions outside the playback duration are clamped.
 	 *
+	 * Triggers at the destination are executed during active playback
+	 * or when seeking to the initial position.
+	 *
 	 * @param time - The target timeline position in milliseconds.
 	 * @throws {RangeError} If the provided time is not finite.
 	 */
@@ -260,12 +272,19 @@ export class Playable {
 		const previousPosition: number = this.positionMillis;
 		const position: PlaybackPosition = this.seekPlayback(targetTime);
 
+		const executeDestination: (() => void) | null =
+			this.playbackState === PlaybackState.Playing || targetTime === INITIAL_TIME
+				? this.createPointExecution(position)
+				: null;
+
 		this.emitPlaybackEvent(
 			"seek",
 			toSeconds(position.position),
 			toSeconds(previousPosition),
 			requestedTime !== targetTime
 		);
+
+		executeDestination?.();
 
 		this.update();
 	}
@@ -508,6 +527,7 @@ export class Playable {
 	private traversalGeneration: symbol = Symbol();
 	private isUpdating: boolean = false;
 	private haltAfterVisit: boolean = false;
+	private pendingInitialPosition: PlaybackPosition | null = null;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 	private subscriptionId: number | null = null;
@@ -545,6 +565,7 @@ export class Playable {
 	private resetTraversal(position: PlaybackPosition): void {
 		this.traversedPosition = position;
 		this.activeVisit = null;
+		this.pendingInitialPosition = null;
 		this.traversalGeneration = Symbol();
 	}
 
@@ -571,6 +592,8 @@ export class Playable {
 	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
 		const playbackDuration: number = getPlaybackDuration(this.durationTime, iterations);
 		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
+		const startsFromStopped: boolean = this.playbackIntent === PlaybackState.Stopped;
+		const startsFromFinished: boolean = this.playbackIntent === PlaybackState.Finished;
 
 		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
 
@@ -582,7 +605,7 @@ export class Playable {
 
 		let traversalStart: PlaybackPosition | null = null;
 
-		if (this.playbackIntent === PlaybackState.Stopped || this.playbackIntent === PlaybackState.Finished) {
+		if (startsFromStopped || startsFromFinished) {
 			this.clock.reset();
 			this.positionSnapshot = null;
 
@@ -610,6 +633,13 @@ export class Playable {
 
 		if (traversalStart !== null) {
 			this.resetTraversal(traversalStart);
+
+			if (
+				startsFromFinished ||
+				(startsFromStopped && mode === REVERSE_MODE && this.durationTime > INITIAL_TIME)
+			) {
+				this.pendingInitialPosition = traversalStart;
+			}
 		}
 
 		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
@@ -656,6 +686,13 @@ export class Playable {
 			position: Math.min(this.traversedPosition.position, this.durationTime)
 		};
 
+		if (this.pendingInitialPosition !== null) {
+			this.pendingInitialPosition = {
+				...this.pendingInitialPosition,
+				position: Math.min(this.pendingInitialPosition.position, this.durationTime)
+			};
+		}
+
 		if (this.activeVisit !== null) {
 			this.haltAfterVisit = true;
 		}
@@ -692,32 +729,30 @@ export class Playable {
 
 		const elapsedTime: number = this.clock.currentTime;
 		const targetPosition: PlaybackPosition = this.resolvePositionAt(elapsedTime);
-		const generation: symbol = this.traversalGeneration;
+		const registrationLimit: number = this.timeline.lastRegistrationId;
 
 		this.isUpdating = true;
 		this.haltAfterVisit = false;
 
 		try {
+			if (this.pendingInitialPosition !== null) {
+				const initialPosition: PlaybackPosition = this.pendingInitialPosition;
+
+				this.pendingInitialPosition = null;
+
+				if (!this.executeTimelineVisit(this.createTimelineVisit(initialPosition)) || this.haltAfterVisit) {
+					return;
+				}
+			}
+
 			for (const visit of this.traversal.getVisits(
 				this.traversedPosition,
 				targetPosition,
 				this.durationTime,
-				this.playbackMode
+				this.playbackMode,
+				registrationLimit
 			)) {
-				this.activeVisit = visit;
-				this.traversedPosition = visit.position;
-
-				for (const entry of visit.entries) {
-					this.triggerExecutor.execute(entry.id, this);
-
-					if (generation !== this.traversalGeneration) {
-						return;
-					}
-				}
-
-				this.activeVisit = null;
-
-				if (this.haltAfterVisit) {
+				if (!this.executeTimelineVisit(visit) || this.haltAfterVisit) {
 					return;
 				}
 			}
@@ -978,5 +1013,48 @@ export class Playable {
 
 	private emitPlaybackEvent<K extends EventName<PlayableEvents>>(event: K, ...args: PlayableEvents[K]): void {
 		Playable.dispatchPlaybackNotifications([this.createPlaybackNotification(event, ...args)]);
+	}
+
+	private createTimelineVisit(position: PlaybackPosition): TimelineVisit {
+		return {
+			position,
+			elapsedTime: this.getElapsedTimeForPosition(position),
+			entries: this.timeline.getEntriesAt(position.position)
+		};
+	}
+
+	private executeTimelineVisit(visit: TimelineVisit): boolean {
+		const generation: symbol = this.traversalGeneration;
+		const previousVisit: TimelineVisit | null = this.activeVisit;
+
+		this.activeVisit = visit;
+		this.traversedPosition = visit.position;
+
+		try {
+			for (const entry of visit.entries) {
+				this.triggerExecutor.execute(entry.id, this);
+
+				if (generation !== this.traversalGeneration) {
+					return false;
+				}
+			}
+
+			return true;
+		} finally {
+			if (generation === this.traversalGeneration) {
+				this.activeVisit = previousVisit;
+			}
+		}
+	}
+
+	private createPointExecution(position: PlaybackPosition): () => void {
+		const generation: symbol = this.traversalGeneration;
+		const visit: TimelineVisit = this.createTimelineVisit(position);
+
+		return (): void => {
+			if (generation === this.traversalGeneration) {
+				this.executeTimelineVisit(visit);
+			}
+		};
 	}
 }
