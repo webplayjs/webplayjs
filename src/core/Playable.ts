@@ -3,6 +3,7 @@ import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
 import { Timeline } from "@/core/Timeline";
 import { TimelinePoint } from "@/core/TimelinePoint";
+import { TimelineTraversal } from "@/core/TimelineTraversal";
 import { TimelineTriggerExecutor } from "@/core/TimelineTriggerExecutor";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
@@ -15,6 +16,7 @@ import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { TimelineVisit } from "@/interfaces/TimelineVisit";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
@@ -213,6 +215,7 @@ export class Playable {
 		this.clock.pause();
 
 		this.applyPlaybackPosition(finalPosition, finalTime);
+		this.resetTraversal(finalPosition);
 
 		this.cancelUpdate();
 
@@ -479,6 +482,7 @@ export class Playable {
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 	private readonly timeline: Timeline = new Timeline();
 	private readonly triggerExecutor: TimelineTriggerExecutor = new TimelineTriggerExecutor(this.timeline);
+	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
@@ -494,6 +498,17 @@ export class Playable {
 	private notifiedDurationTime: number = INITIAL_TIME;
 	private notifiedPlaybackDurationTime: number = INITIAL_TIME;
 
+	private traversedPosition: PlaybackPosition = {
+		position: INITIAL_TIME,
+		iterationIndex: FIRST_ITERATION,
+		isReversed: false
+	};
+
+	private activeVisit: TimelineVisit | null = null;
+	private traversalGeneration: symbol = Symbol();
+	private isUpdating: boolean = false;
+	private haltAfterVisit: boolean = false;
+
 	private positionSnapshot: PlaybackPosition | null = null;
 	private subscriptionId: number | null = null;
 
@@ -507,7 +522,14 @@ export class Playable {
 	}
 
 	private get playbackPosition(): PlaybackPosition {
-		const elapsedTime: number = this.clock.currentTime;
+		if (this.activeVisit !== null) {
+			return this.activeVisit.position;
+		}
+
+		return this.resolvePositionAt(this.clock.currentTime);
+	}
+
+	private resolvePositionAt(elapsedTime: number): PlaybackPosition {
 		const position: PlaybackPosition | null = this.positionSnapshot;
 
 		if (
@@ -518,6 +540,12 @@ export class Playable {
 		}
 
 		return resolvePlaybackPosition(elapsedTime, this.durationTime, this.iterations, this.playbackMode);
+	}
+
+	private resetTraversal(position: PlaybackPosition): void {
+		this.traversedPosition = position;
+		this.activeVisit = null;
+		this.traversalGeneration = Symbol();
 	}
 
 	private get hasInheritedForcedPause(): boolean {
@@ -552,19 +580,24 @@ export class Playable {
 			return;
 		}
 
+		let traversalStart: PlaybackPosition | null = null;
+
 		if (this.playbackIntent === PlaybackState.Stopped || this.playbackIntent === PlaybackState.Finished) {
 			this.clock.reset();
 			this.positionSnapshot = null;
-		} else if (configurationChanged) {
-			this.clock.seek(
-				this.getElapsedTimeForPosition({
-					position: this.positionMillis,
-					iterationIndex: FIRST_ITERATION,
-					isReversed: mode === REVERSE_MODE
-				})
-			);
 
+			traversalStart = resolvePlaybackPosition(INITIAL_TIME, this.durationTime, iterations, mode);
+		} else if (configurationChanged) {
+			const elapsedTime: number = this.getElapsedTimeForPosition({
+				position: this.positionMillis,
+				iterationIndex: FIRST_ITERATION,
+				isReversed: mode === REVERSE_MODE
+			});
+
+			this.clock.seek(elapsedTime);
 			this.positionSnapshot = null;
+
+			traversalStart = resolvePlaybackPosition(elapsedTime, this.durationTime, iterations, mode);
 		}
 
 		const wasPlaying: boolean = this.playbackState === PlaybackState.Playing;
@@ -574,6 +607,10 @@ export class Playable {
 		this.iterations = iterations;
 		this.playbackDurationTime = playbackDuration;
 		this.playbackIntent = PlaybackState.Playing;
+
+		if (traversalStart !== null) {
+			this.resetTraversal(traversalStart);
+		}
 
 		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
 
@@ -596,7 +633,7 @@ export class Playable {
 		}
 
 		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
-		const previousPosition: PlaybackPosition = this.playbackPosition;
+		const previousPosition: PlaybackPosition = this.resolvePositionAt(this.clock.currentTime);
 
 		this.durationTime = milliseconds;
 		this.playbackDurationTime = playbackDuration;
@@ -613,6 +650,15 @@ export class Playable {
 
 		this.clock.seek(elapsedTime);
 		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
+
+		this.traversedPosition = {
+			...this.traversedPosition,
+			position: Math.min(this.traversedPosition.position, this.durationTime)
+		};
+
+		if (this.activeVisit !== null) {
+			this.haltAfterVisit = true;
+		}
 
 		this.notifyDurationChange();
 	}
@@ -640,7 +686,50 @@ export class Playable {
 	}
 
 	private update(): void {
-		if (this.playbackState === PlaybackState.Playing && this.clock.currentTime >= this.playbackDurationTime) {
+		if (this.playbackState !== PlaybackState.Playing || this.isUpdating) {
+			return;
+		}
+
+		const elapsedTime: number = this.clock.currentTime;
+		const targetPosition: PlaybackPosition = this.resolvePositionAt(elapsedTime);
+		const generation: symbol = this.traversalGeneration;
+
+		this.isUpdating = true;
+		this.haltAfterVisit = false;
+
+		try {
+			for (const visit of this.traversal.getVisits(
+				this.traversedPosition,
+				targetPosition,
+				this.durationTime,
+				this.playbackMode
+			)) {
+				this.activeVisit = visit;
+				this.traversedPosition = visit.position;
+
+				for (const entry of visit.entries) {
+					this.triggerExecutor.execute(entry.id, this);
+
+					if (generation !== this.traversalGeneration) {
+						return;
+					}
+				}
+
+				this.activeVisit = null;
+
+				if (this.haltAfterVisit) {
+					return;
+				}
+			}
+
+			this.traversedPosition = targetPosition;
+		} finally {
+			this.activeVisit = null;
+			this.isUpdating = false;
+			this.haltAfterVisit = false;
+		}
+
+		if (elapsedTime >= this.playbackDurationTime) {
 			this.finish();
 		}
 	}
@@ -660,8 +749,22 @@ export class Playable {
 		}
 
 		this.clock.pause();
-		this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
-		this.positionSnapshot = this.playbackPosition;
+
+		if (this.activeVisit !== null) {
+			const position: PlaybackPosition = {
+				...this.activeVisit.position,
+				position: Math.min(this.activeVisit.position.position, this.durationTime)
+			};
+
+			const elapsedTime: number = Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
+
+			this.applyPlaybackPosition(position, elapsedTime);
+			this.traversedPosition = position;
+			this.haltAfterVisit = true;
+		} else {
+			this.clock.seek(Math.min(this.clock.currentTime, this.playbackDurationTime));
+			this.positionSnapshot = this.playbackPosition;
+		}
 
 		this.cancelUpdate();
 
@@ -685,6 +788,7 @@ export class Playable {
 			!isPlaybackRequested && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
 
 		this.applyPlaybackPosition(position, elapsedTime);
+		this.resetTraversal(position);
 
 		if (!isPlaybackRequested) {
 			this.playbackIntent = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
@@ -819,6 +923,11 @@ export class Playable {
 		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
 
 		this.positionSnapshot = null;
+		this.resetTraversal({
+			position: INITIAL_TIME,
+			iterationIndex: FIRST_ITERATION,
+			isReversed: false
+		});
 
 		for (const child of this.childPlayables) {
 			child.parentPlayable = null;

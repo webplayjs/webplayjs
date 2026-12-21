@@ -1,11 +1,47 @@
 import { describe, expect, it } from "vitest";
 
 import { Playable } from "@/core/Playable";
+import { Scheduler } from "@/core/Scheduler";
 import { Timeline } from "@/core/Timeline";
 import type { TimelinePoint } from "@/core/TimelinePoint";
+import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
+
+import { FakeSchedulerEnvironment } from "../helpers/FakeSchedulerEnvironment";
+
+interface TimelinePlaybackTestContext {
+	playable: Playable;
+	scheduler: Scheduler;
+	environment: FakeSchedulerEnvironment;
+}
+
+const createPlaybackContext = (): TimelinePlaybackTestContext => {
+	const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+
+	const scheduler: Scheduler = new Scheduler({
+		environment,
+		timeSource: environment.timeSource
+	});
+
+	const playable: Playable = new Playable({
+		scheduler,
+		timeSource: environment.timeSource
+	});
+
+	return {
+		playable,
+		scheduler,
+		environment
+	};
+};
+
+const advance = (environment: FakeSchedulerEnvironment, milliseconds: number): void => {
+	environment.advanceTime(milliseconds);
+	environment.runFrame();
+	environment.flushMicrotasks();
+};
 
 const getTimeline = (playable: Playable): Timeline => {
 	const timeline: unknown = Reflect.get(playable, "timeline");
@@ -527,6 +563,405 @@ describe("Playable timeline", (): void => {
 			playable.at(0).once(callback);
 
 			expect(count).toBe(2);
+		});
+	});
+
+	describe("playback traversal", (): void => {
+		it("executes crossed triggers in chronological order", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(3, callback);
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3500);
+
+			expect(positions).toEqual([1, 2, 3]);
+			expect(playable.currentTime).toBe(3.5);
+		});
+
+		it("preserves FIFO ordering at the same temporal position", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("first");
+				})
+				.once((): void => {
+					order.push("second");
+				})
+				.call((): void => {
+					order.push("third");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3000);
+
+			expect(order).toEqual(["first", "second", "third"]);
+		});
+
+		it("exposes the exact programmed position during trigger execution", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			playable.at(2, (): void => {
+				positions.push(playable.currentTime);
+			});
+
+			playable.at(3, (): void => {
+				positions.push(playable.currentTime);
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(positions).toEqual([2, 3]);
+			expect(playable.currentTime).toBe(4);
+		});
+
+		it("does not replay initial triggers when starting normal playback", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(count).toBe(1);
+		});
+
+		it("executes terminal triggers before natural completion", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(5, (): void => {
+				order.push("trigger");
+			});
+
+			playable.on("finish", (): void => {
+				order.push("finish");
+			});
+
+			playable.play();
+			advance(environment, 6000);
+
+			expect(order).toEqual(["trigger", "finish"]);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("executes triggers during reverse traversal", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(4, callback);
+			playable.at(5);
+
+			playable.reverse();
+			advance(environment, 4500);
+
+			expect(positions).toEqual([4, 2, 1]);
+			expect(playable.currentTime).toBe(0.5);
+		});
+
+		it("executes triggers across multiple loop iterations", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(1, (): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 6000);
+
+			expect(count).toBe(3);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("visits shared endpoints independently during ping-pong playback", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(0, callback);
+			playable.at(2, callback);
+			playable.at(5, callback);
+
+			playable.loop({
+				iterations: 2,
+				mode: "pingPong"
+			});
+
+			advance(environment, 10000);
+
+			expect(positions).toEqual([0, 2, 5, 5, 2, 0]);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(0);
+		});
+
+		it("preserves one-shot semantics across loop iterations", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(1).once((): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 6000);
+
+			expect(count).toBe(1);
+			expect(playable.duration).toBe(2);
+		});
+	});
+
+	describe("traversal interruption", (): void => {
+		it("pauses exactly at the programmed position and completes its actions", (): void => {
+			const { playable, environment, scheduler }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(5)
+				.once((): void => {
+					order.push("pause");
+					playable.pause();
+				})
+				.call((): void => {
+					order.push("same position");
+				});
+
+			playable.at(6, (): void => {
+				order.push("next position");
+			});
+
+			playable.at(10);
+
+			playable.play();
+			advance(environment, 7000);
+
+			expect(order).toEqual(["pause", "same position"]);
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Paused);
+			expect(scheduler.size).toBe(0);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(order).toEqual(["pause", "same position", "next position"]);
+			expect(playable.currentTime).toBe(6);
+		});
+
+		it("interrupts the previous traversal when seeking from a trigger", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.once((): void => {
+					order.push("seek");
+					playable.seek(7);
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(3, (): void => {
+				order.push("obsolete");
+			});
+
+			playable.at(10);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["seek"]);
+			expect(playable.currentTime).toBe(7);
+		});
+
+		it("interrupts traversal when stopping from a trigger", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("stop");
+					playable.stop();
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["stop"]);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("interrupts traversal when explicitly finishing from a trigger", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(2, (): void => {
+				order.push("finish");
+				playable.finish();
+			});
+
+			playable.at(5, (): void => {
+				order.push("obsolete");
+			});
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["finish"]);
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("interrupts traversal when clearing from a trigger", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("clear");
+					playable.clear();
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["clear"]);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("ignores actions removed during an active traversal", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(1, (): void => {
+				order.push("first");
+				playable.clearAt(2);
+			});
+
+			playable.at(2, (): void => {
+				order.push("removed");
+			});
+
+			playable.at(3, (): void => {
+				order.push("last");
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["first", "last"]);
+		});
+
+		it("excludes new actions registered during an active traversal", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(1).once((): void => {
+				order.push("first");
+
+				playable.at(2, (): void => {
+					order.push("new");
+				});
+			});
+
+			playable.at(3, (): void => {
+				order.push("last");
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["first", "last"]);
+		});
+
+		it("completes the current visit when the duration changes during execution", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.once((): void => {
+					order.push("extend");
+					playable.at(10);
+				})
+				.call((): void => {
+					order.push("same position");
+				});
+
+			playable.at(3, (): void => {
+				order.push("next position");
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["extend", "same position"]);
+			expect(playable.duration).toBe(10);
+			expect(playable.currentTime).toBe(4);
+
+			advance(environment, 0);
+
+			expect(order).toEqual(["extend", "same position", "next position"]);
 		});
 	});
 });
