@@ -442,4 +442,91 @@ describe("Playable timeline", (): void => {
 			expect(playable.playbackDuration).toBe(0);
 		});
 	});
+	describe("initial triggers", (): void => {
+		it("executes triggers registered at the initial position immediately", (): void => {
+			const playable: Playable = new Playable();
+			const positions: number[] = [];
+
+			playable.at(0, (time): void => {
+				positions.push(time);
+			});
+
+			expect(positions).toEqual([0]);
+		});
+
+		it("executes initial triggers registered through temporal references", (): void => {
+			const playable: Playable = new Playable();
+			const order: string[] = [];
+
+			playable
+				.at(0)
+				.call((): void => {
+					order.push("first");
+				})
+				.once((): void => {
+					order.push("second");
+				});
+
+			expect(order).toEqual(["first", "second"]);
+		});
+
+		it("does not immediately execute triggers registered at future positions", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			playable.at(5, (): void => {
+				count++;
+			});
+
+			expect(count).toBe(0);
+		});
+
+		it("does not immediately execute initial triggers outside the initial state", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			playable.at(10);
+			playable.seek(5);
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			expect(count).toBe(0);
+		});
+
+		it("defers new initial triggers registered during an active trigger execution", (): void => {
+			const playable: Playable = new Playable();
+			const order: string[] = [];
+
+			playable.at(0, (): void => {
+				order.push("first");
+
+				playable.at(0, (): void => {
+					order.push("second");
+				});
+			});
+
+			expect(order).toEqual(["first"]);
+			expect(getTimeline(playable).size).toBe(2);
+		});
+
+		it("allows new initial one-shot registrations after clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			const callback: TimelineCallback = (): void => {
+				count++;
+			};
+
+			playable.at(0).once(callback);
+			playable.clear();
+			playable.at(0).once(callback);
+
+			expect(count).toBe(2);
+		});
+	});
 });

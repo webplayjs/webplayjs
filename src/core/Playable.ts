@@ -3,6 +3,7 @@ import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
 import { Timeline } from "@/core/Timeline";
 import { TimelinePoint } from "@/core/TimelinePoint";
+import { TimelineTriggerExecutor } from "@/core/TimelineTriggerExecutor";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
@@ -302,7 +303,7 @@ export class Playable {
 				: null;
 
 		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
-			this.registerTimelineAction(milliseconds, action);
+			const id: number = this.registerTimelineAction(milliseconds, action);
 
 			if (markerId !== null) {
 				this.timeline.remove(markerId);
@@ -310,6 +311,14 @@ export class Playable {
 			}
 
 			this.synchronizeDuration();
+
+			if (
+				milliseconds === INITIAL_TIME &&
+				this.playbackState === PlaybackState.Stopped &&
+				!this.triggerExecutor.isExecuting
+			) {
+				this.triggerExecutor.execute(id, this);
+			}
 		});
 
 		if (callback !== undefined) {
@@ -469,6 +478,7 @@ export class Playable {
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 	private readonly timeline: Timeline = new Timeline();
+	private readonly triggerExecutor: TimelineTriggerExecutor = new TimelineTriggerExecutor(this.timeline);
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
