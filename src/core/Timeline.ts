@@ -27,9 +27,17 @@ export class Timeline {
 	 * Returns the greatest registered temporal position in milliseconds.
 	 */
 	public get duration(): number {
-		const times: readonly number[] = this.getOrderedTimes();
+		if (this.durationDirty) {
+			this.maximumTime = INITIAL_TIME;
 
-		return times[times.length - INDEX_INCREMENT] ?? INITIAL_TIME;
+			for (const time of this.buckets.keys()) {
+				this.maximumTime = Math.max(this.maximumTime, time);
+			}
+
+			this.durationDirty = false;
+		}
+
+		return this.maximumTime;
 	}
 
 	/**
@@ -64,6 +72,7 @@ export class Timeline {
 
 			this.buckets.set(time, bucket);
 			this.timesDirty = true;
+			this.maximumTime = Math.max(this.maximumTime, time);
 		}
 
 		bucket.entries.set(id, entry);
@@ -164,6 +173,10 @@ export class Timeline {
 		if (bucket.entries.size === EMPTY_SIZE) {
 			this.buckets.delete(bucket.time);
 			this.timesDirty = true;
+
+			if (bucket.time === this.maximumTime) {
+				this.durationDirty = true;
+			}
 		}
 
 		return true;
@@ -200,6 +213,8 @@ export class Timeline {
 
 		this.orderedTimes = [];
 		this.timesDirty = false;
+		this.maximumTime = INITIAL_TIME;
+		this.durationDirty = false;
 	}
 
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
@@ -208,6 +223,8 @@ export class Timeline {
 	private orderedTimes: number[] = [];
 	private timesDirty: boolean = false;
 	private nextId: number = INITIAL_IDENTIFIER;
+	private maximumTime: number = INITIAL_TIME;
+	private durationDirty: boolean = false;
 
 	private getOrderedTimes(): readonly number[] {
 		if (this.timesDirty) {

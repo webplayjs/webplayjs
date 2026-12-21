@@ -357,4 +357,89 @@ describe("Playable timeline", (): void => {
 			expect(getTimeline(child).size).toBe(1);
 		});
 	});
+
+	describe("duration", (): void => {
+		it("derives the duration from the greatest registered temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+			playable.at(2);
+			playable.atMillis(12500);
+
+			expect(playable.duration).toBe(12.5);
+			expect(playable.playbackDuration).toBe(12.5);
+		});
+
+		it("includes callback positions in the calculated duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5, callbackA);
+			playable.at(10).once(callbackB);
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("updates the duration after clearing the greatest temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(10, callbackA);
+
+			playable.clearAt(10);
+
+			expect(playable.duration).toBe(5);
+			expect(playable.playbackDuration).toBe(5);
+		});
+
+		it("preserves the duration when clearing markers alongside triggers", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(5, callbackA);
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("emits durationChange without reporting intermediate marker replacements", (): void => {
+			const playable: Playable = new Playable();
+			const durations: [number, number][] = [];
+
+			playable.on("durationChange", (duration, playbackDuration): void => {
+				durations.push([duration, playbackDuration]);
+			});
+
+			playable.at(5).call(callbackA).once(callbackB);
+			playable.at(2);
+			playable.clearAt(5);
+
+			expect(durations).toEqual([
+				[5, 5],
+				[2, 2]
+			]);
+		});
+
+		it("resets the calculated duration when clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+
+			playable.clear();
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+		});
+
+		it("returns zero duration when the last temporal position is removed", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+
+			playable.clearAt(10);
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+		});
+	});
 });

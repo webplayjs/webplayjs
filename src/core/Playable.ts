@@ -31,7 +31,6 @@ import {
 import { normalizeMillis, toMillis, toSeconds } from "@/utils/timeConversion";
 
 const INITIAL_TIME: number = 0;
-const DEFAULT_DURATION: number = 0;
 const DEFAULT_INDEPENDENT: boolean = false;
 const SINGLE_ITERATION: number = 1;
 const DEFAULT_LOOP_ITERATIONS: number = Infinity;
@@ -40,16 +39,6 @@ const ITERATION_INCREMENT: number = 1;
 
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
-
-const parseDuration = (value: TimeValue): number => {
-	const milliseconds: number = toMillis(value);
-
-	if (milliseconds < INITIAL_TIME) {
-		throw new RangeError("Duration cannot be negative.");
-	}
-
-	return milliseconds;
-};
 
 /**
  * Coordinates the temporal execution of a playable.
@@ -61,13 +50,7 @@ export class Playable {
 	 * @param options - The initial playback configuration.
 	 */
 	public constructor(options: PlayableOptions = {}) {
-		const { duration = DEFAULT_DURATION, scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
-
-		this.durationTime = parseDuration(duration);
-		this.playbackDurationTime = this.durationTime;
-
-		this.notifiedDurationTime = this.durationTime;
-		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
+		const { scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
 
 		this.scheduler = scheduler;
 		this.clock = new Clock(timeSource);
@@ -88,45 +71,12 @@ export class Playable {
 	}
 
 	/**
-	 * Returns the duration of the playable in seconds.
+	 * Returns the duration of a single timeline iteration in seconds.
+	 *
+	 * The duration is derived from the programmed timeline.
 	 */
 	public get duration(): number {
 		return toSeconds(this.durationTime);
-	}
-
-	/**
-	 * Changes the duration of a single playback iteration.
-	 *
-	 * @param value - The new duration.
-	 */
-	public set duration(value: TimeValue) {
-		const milliseconds: number = parseDuration(value);
-
-		if (milliseconds === this.durationTime) {
-			return;
-		}
-
-		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
-		const previousPosition: PlaybackPosition = this.playbackPosition;
-
-		this.durationTime = milliseconds;
-		this.playbackDurationTime = playbackDuration;
-
-		const position: PlaybackPosition = {
-			...previousPosition,
-			position: Math.min(previousPosition.position, this.durationTime)
-		};
-
-		const elapsedTime: number =
-			this.playbackState === PlaybackState.Stopped
-				? INITIAL_TIME
-				: Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
-
-		this.clock.seek(elapsedTime);
-		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
-
-		this.notifyDurationChange();
-		this.update();
 	}
 
 	/**
@@ -338,7 +288,7 @@ export class Playable {
 	 * @param time - The absolute temporal position in milliseconds.
 	 * @param callback - An optional callback registered at the position.
 	 * @returns A new temporal reference bound to the specified position.
-	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {RangeError} If the temporal position or resulting duration is invalid.
 	 * @throws {TypeError} If the callback is not a function.
 	 */
 	public atMillis(time: number, callback?: TimelineCallback): TimelinePoint {
@@ -346,22 +296,26 @@ export class Playable {
 
 		let markerId: number | null =
 			callback === undefined
-				? this.timeline.register(milliseconds, {
+				? this.registerTimelineAction(milliseconds, {
 						type: TimelineActionType.Marker
 					})
 				: null;
 
 		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
-			this.timeline.register(milliseconds, action);
+			this.registerTimelineAction(milliseconds, action);
 
 			if (markerId !== null) {
 				this.timeline.remove(markerId);
 				markerId = null;
 			}
+
+			this.synchronizeDuration();
 		});
 
 		if (callback !== undefined) {
 			point.call(callback);
+		} else {
+			this.synchronizeDuration();
 		}
 
 		return point;
@@ -387,6 +341,7 @@ export class Playable {
 	 */
 	public clearAtMillis(time: number, options: ClearAtOptions = {}): void {
 		this.timeline.clearAt(normalizeMillis(time), options.markersOnly ?? false);
+		this.synchronizeDuration();
 	}
 
 	/**
@@ -524,10 +479,10 @@ export class Playable {
 	private independent: boolean = DEFAULT_INDEPENDENT;
 	private iterations: number = SINGLE_ITERATION;
 
-	private durationTime: number;
-	private playbackDurationTime: number;
-	private notifiedDurationTime: number;
-	private notifiedPlaybackDurationTime: number;
+	private durationTime: number = INITIAL_TIME;
+	private playbackDurationTime: number = INITIAL_TIME;
+	private notifiedDurationTime: number = INITIAL_TIME;
+	private notifiedPlaybackDurationTime: number = INITIAL_TIME;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 	private subscriptionId: number | null = null;
@@ -623,6 +578,35 @@ export class Playable {
 		}
 	}
 
+	private synchronizeDuration(): void {
+		const milliseconds: number = this.timeline.duration;
+
+		if (milliseconds === this.durationTime) {
+			return;
+		}
+
+		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
+		const previousPosition: PlaybackPosition = this.playbackPosition;
+
+		this.durationTime = milliseconds;
+		this.playbackDurationTime = playbackDuration;
+
+		const position: PlaybackPosition = {
+			...previousPosition,
+			position: Math.min(previousPosition.position, this.durationTime)
+		};
+
+		const elapsedTime: number =
+			this.playbackState === PlaybackState.Stopped
+				? INITIAL_TIME
+				: Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
+
+		this.clock.seek(elapsedTime);
+		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
+
+		this.notifyDurationChange();
+	}
+
 	private notifyDurationChange(): void {
 		if (
 			this.notifiedDurationTime === this.durationTime &&
@@ -635,6 +619,14 @@ export class Playable {
 		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
 
 		this.emitPlaybackEvent("durationChange", this.duration, this.playbackDuration);
+	}
+
+	private registerTimelineAction(time: number, action: TimelineAction): number {
+		if (time > this.durationTime) {
+			getPlaybackDuration(time, this.iterations);
+		}
+
+		return this.timeline.register(time, action);
 	}
 
 	private update(): void {
@@ -810,7 +802,7 @@ export class Playable {
 		this.iterations = SINGLE_ITERATION;
 		this.pauseAllRequested = false;
 
-		this.durationTime = parseDuration(DEFAULT_DURATION);
+		this.durationTime = INITIAL_TIME;
 		this.playbackDurationTime = this.durationTime;
 
 		this.notifiedDurationTime = this.durationTime;
