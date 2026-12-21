@@ -53,6 +53,10 @@ export class TimelineTriggerExecutor {
 
 		const trigger: TimelineTrigger = entry.action;
 
+		if (this.activeTriggers.has(entry)) {
+			return;
+		}
+
 		if (trigger.once) {
 			if (this.consumedTriggers.has(entry)) {
 				return;
@@ -61,6 +65,7 @@ export class TimelineTriggerExecutor {
 			this.consumedTriggers.add(entry);
 		}
 
+		this.activeTriggers.add(entry);
 		this.executionDepth++;
 
 		try {
@@ -74,11 +79,13 @@ export class TimelineTriggerExecutor {
 		} catch (error) {
 			this.reportError(error, entry);
 		} finally {
+			this.activeTriggers.delete(entry);
 			this.executionDepth--;
 		}
 	}
 
 	private readonly consumedTriggers: WeakSet<TimelineEntry> = new WeakSet();
+	private readonly activeTriggers: WeakSet<TimelineEntry> = new WeakSet();
 	private executionDepth: number = INITIAL_EXECUTION_DEPTH;
 
 	private reportError(error: unknown, entry: TimelineEntry): void {

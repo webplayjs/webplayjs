@@ -964,4 +964,356 @@ describe("Playable timeline", (): void => {
 			expect(order).toEqual(["extend", "same position", "next position"]);
 		});
 	});
+
+	describe("explicit timeline visits", (): void => {
+		it("executes only the exact seek destination during playback", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.play();
+			playable.seek(3);
+
+			expect(positions).toEqual([3]);
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("executes persistent triggers on repeated explicit seeks", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+
+			playable.seek(2);
+			playable.seek(2);
+
+			expect(count).toBe(2);
+		});
+
+		it("preserves one-shot semantics during explicit seeks", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2).once((): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+
+			playable.seek(2);
+			playable.seek(2);
+
+			expect(count).toBe(1);
+		});
+
+		it("does not execute nonzero seek destinations while paused", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			playable.pause();
+			playable.seek(2);
+
+			expect(count).toBe(0);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(count).toBe(0);
+		});
+
+		it("executes the initial position when seeking to zero while paused", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+			playable.seek(3);
+
+			playable.seek(0);
+
+			expect(count).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("executes the exact seek destination during reverse playback", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.reverse();
+			playable.seek(2);
+
+			expect(positions).toEqual([2]);
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("executes the initial position on stop without duplicating it on play", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.stop();
+			playable.stop();
+
+			expect(count).toBe(2);
+
+			playable.play();
+
+			expect(count).toBe(2);
+		});
+
+		it("does not execute triggers when explicitly finishing playback", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(5, (): void => {
+				count++;
+			});
+
+			playable.play();
+			playable.finish();
+
+			expect(count).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("executes the terminal position when starting reverse playback", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			playable.at(5, (time): void => {
+				positions.push(time);
+			});
+
+			playable.reverse();
+
+			expect(positions).toEqual([5]);
+		});
+
+		it("executes initial triggers again when restarting finished playback", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.play();
+			advance(environment, 2000);
+
+			playable.play();
+
+			expect(count).toBe(2);
+			expect(playable.currentTime).toBe(0);
+		});
+
+		it("does not duplicate zero-duration initial triggers when starting reverse playback", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.reverse();
+
+			expect(count).toBe(1);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("prevents recursive execution when a trigger seeks to its own position", (): void => {
+			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+				playable.seek(2);
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3000);
+
+			expect(count).toBe(1);
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("does not execute stale destination triggers after a reentrant seek", (): void => {
+			const { playable }: TimelinePlaybackTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.once("seek", (): void => {
+				playable.seek(3);
+			});
+
+			playable.play();
+			playable.seek(2);
+
+			expect(positions).toEqual([3]);
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("defers initial reverse triggers until inherited playback can advance", (): void => {
+			const { playable: parent, scheduler, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			let count: number = 0;
+
+			parent.at(10);
+
+			child.at(5, (): void => {
+				count++;
+			});
+
+			parent.addChild(child);
+
+			child.reverse();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(count).toBe(0);
+
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(count).toBe(1);
+		});
+
+		it("keeps pending initial positions valid after reducing the duration", (): void => {
+			const { playable: parent, scheduler, environment }: TimelinePlaybackTestContext = createPlaybackContext();
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const positions: number[] = [];
+
+			parent.at(10);
+
+			child.at(3, (time): void => {
+				positions.push(time);
+			});
+
+			child.at(5);
+
+			parent.addChild(child);
+			child.reverse();
+
+			child.clearAt(5);
+
+			parent.play();
+
+			expect(positions).toEqual([3]);
+			expect(child.currentTime).toBe(3);
+		});
+	});
+
+	it("halts initial reverse traversal when a callback pauses playback", (): void => {
+		const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+		const scheduler: Scheduler = new Scheduler({
+			environment,
+			timeSource: environment.timeSource
+		});
+		const playable: Playable = new Playable({
+			scheduler,
+			timeSource: environment.timeSource
+		});
+
+		playable.at(5, (): void => {
+			playable.pause();
+		});
+
+		playable.reverse();
+
+		expect(playable.state).toBe(PlaybackState.Paused);
+		expect(playable.currentTime).toBe(5);
+		expect(scheduler.size).toBe(0);
+	});
+
+	it("invalidates initial reverse traversal when a callback seeks", (): void => {
+		const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+		const scheduler: Scheduler = new Scheduler({
+			environment,
+			timeSource: environment.timeSource
+		});
+		const playable: Playable = new Playable({
+			scheduler,
+			timeSource: environment.timeSource
+		});
+
+		playable.at(5, (): void => {
+			playable.seek(2);
+		});
+
+		playable.reverse();
+
+		expect(playable.state).toBe(PlaybackState.Playing);
+		expect(playable.currentTime).toBe(2);
+	});
 });

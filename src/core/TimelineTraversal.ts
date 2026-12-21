@@ -28,16 +28,16 @@ export class TimelineTraversal {
 	 * @param current - The target playback position.
 	 * @param duration - The duration of a single iteration in milliseconds.
 	 * @param mode - The configured playback direction mode.
+	 * @param registrationLimit - The greatest registration identifier eligible for traversal.
 	 * @returns A generator of temporal visits in traversal order.
 	 */
 	public *getVisits(
 		previous: PlaybackPosition,
 		current: PlaybackPosition,
 		duration: number,
-		mode: LoopMode
+		mode: LoopMode,
+		registrationLimit: number = this.timeline.lastRegistrationId
 	): Generator<TimelineVisit, void, unknown> {
-		const registrationLimit: number = this.timeline.lastRegistrationId;
-
 		for (let iteration: number = previous.iterationIndex; iteration <= current.iterationIndex; iteration++) {
 			const isReversed: boolean = isReverseIteration(mode, iteration);
 
