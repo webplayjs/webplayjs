@@ -1,7 +1,11 @@
 import { Clock } from "@/core/Clock";
 import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
+import { Timeline } from "@/core/Timeline";
+import { TimelinePoint } from "@/core/TimelinePoint";
 import { PlaybackState } from "@/enums/PlaybackState";
+import { TimelineActionType } from "@/enums/TimelineActionType";
+import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
@@ -13,6 +17,8 @@ import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
+import type { TimelineAction } from "@/types/TimelineAction";
+import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 import {
@@ -311,6 +317,79 @@ export class Playable {
 	}
 
 	/**
+	 * Registers a temporal position within the playable.
+	 *
+	 * Numeric values are expressed in seconds.
+	 * When no callback is provided, a temporal marker is registered.
+	 *
+	 * @param time - The absolute temporal position.
+	 * @param callback - An optional callback registered at the position.
+	 * @returns A new temporal reference bound to the specified position.
+	 */
+	public at(time: TimeValue, callback?: TimelineCallback): TimelinePoint {
+		return this.atMillis(toMillis(time), callback);
+	}
+
+	/**
+	 * Registers a temporal position in milliseconds.
+	 *
+	 * When no callback is provided, a temporal marker is registered.
+	 *
+	 * @param time - The absolute temporal position in milliseconds.
+	 * @param callback - An optional callback registered at the position.
+	 * @returns A new temporal reference bound to the specified position.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public atMillis(time: number, callback?: TimelineCallback): TimelinePoint {
+		const milliseconds: number = normalizeMillis(time);
+
+		let markerId: number | null =
+			callback === undefined
+				? this.timeline.register(milliseconds, {
+						type: TimelineActionType.Marker
+					})
+				: null;
+
+		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
+			this.timeline.register(milliseconds, action);
+
+			if (markerId !== null) {
+				this.timeline.remove(markerId);
+				markerId = null;
+			}
+		});
+
+		if (callback !== undefined) {
+			point.call(callback);
+		}
+
+		return point;
+	}
+
+	/**
+	 * Removes actions registered at an absolute temporal position.
+	 *
+	 * Numeric values are expressed in seconds.
+	 *
+	 * @param time - The temporal position to clear.
+	 * @param options - The scope of the cleanup operation.
+	 */
+	public clearAt(time: TimeValue, options: ClearAtOptions = {}): void {
+		this.clearAtMillis(toMillis(time), options);
+	}
+
+	/**
+	 * Removes actions registered at an absolute temporal position in milliseconds.
+	 *
+	 * @param time - The temporal position in milliseconds.
+	 * @param options - The scope of the cleanup operation.
+	 */
+	public clearAtMillis(time: number, options: ClearAtOptions = {}): void {
+		this.timeline.clearAt(normalizeMillis(time), options.markersOnly ?? false);
+	}
+
+	/**
 	 * Registers a persistent playback event listener.
 	 *
 	 * @typeParam K - The name of the playback event.
@@ -434,6 +513,7 @@ export class Playable {
 	private readonly clock: Clock;
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
+	private readonly timeline: Timeline = new Timeline();
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
@@ -721,6 +801,7 @@ export class Playable {
 
 		this.notificationGeneration = Symbol();
 		this.events.clear();
+		this.timeline.clear();
 
 		this.playbackIntent = PlaybackState.Stopped;
 		this.playbackState = PlaybackState.Stopped;
