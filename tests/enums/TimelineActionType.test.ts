@@ -10,4 +10,8 @@ describe("TimelineActionType", (): void => {
 	it("defines the trigger action type", (): void => {
 		expect(TimelineActionType.Trigger).toBe("trigger");
 	});
+
+	it("defines the child action type", (): void => {
+		expect(TimelineActionType.Child).toBe("child");
+	});
 });

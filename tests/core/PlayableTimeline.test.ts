@@ -6,6 +6,8 @@ import { Timeline } from "@/core/Timeline";
 import type { TimelinePoint } from "@/core/TimelinePoint";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 
@@ -1315,5 +1317,332 @@ describe("Playable timeline", (): void => {
 
 		expect(playable.state).toBe(PlaybackState.Playing);
 		expect(playable.currentTime).toBe(2);
+	});
+
+	describe("scheduled child playback", (): void => {
+		it("registers child playback instructions in FIFO order", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent
+				.at(2)
+				.play(child)
+				.reverse(child)
+				.loop(child)
+				.pause(child)
+				.stop(child)
+				.seek(child, "1s")
+				.finish(child);
+
+			expect(
+				getTimeline(parent)
+					.getEntriesAt(2000)
+					.map((entry) => entry.action)
+			).toEqual([
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Play,
+						independent: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Reverse,
+						independent: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Loop,
+						independent: false,
+						iterations: Infinity,
+						mode: "normal"
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Pause,
+						all: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Stop,
+						all: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Seek,
+						time: 1000
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Finish
+					}
+				}
+			]);
+
+			expect(getTimeline(parent).size).toBe(7);
+		});
+
+		it("normalizes custom child playback options", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent
+				.at(2)
+				.play(child, { independent: true })
+				.reverse(child, { independent: true })
+				.loop(child, {
+					independent: true,
+					iterations: 3,
+					mode: "pingPong"
+				})
+				.pause(child, { all: true })
+				.stop(child, { all: true })
+				.seekMillis(child, 1500);
+
+			expect(
+				getTimeline(parent)
+					.getEntriesAt(2000)
+					.map((entry) => entry.action)
+			).toMatchObject([
+				{
+					command: {
+						operation: TimelineChildOperation.Play,
+						independent: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Reverse,
+						independent: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Loop,
+						independent: true,
+						iterations: 3,
+						mode: "pingPong"
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Pause,
+						all: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Stop,
+						all: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Seek,
+						time: 1500
+					}
+				}
+			]);
+		});
+
+		it("preserves registered options independently of external mutations", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const options: PlayOptions = { independent: true };
+
+			parent.addChild(child);
+			parent.at(2).play(child, options);
+
+			options.independent = false;
+
+			expect(getTimeline(parent).getEntriesAt(2000)).toMatchObject([
+				{
+					action: {
+						command: {
+							operation: TimelineChildOperation.Play,
+							independent: true
+						}
+					}
+				}
+			]);
+		});
+
+		it("rejects playback instructions targeting unattached playables", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const point: TimelinePoint = parent.at(2);
+
+			expect(() => point.play(child)).toThrow(Error);
+			expect(getTimeline(parent).getEntriesAt(2000)).toMatchObject([
+				{
+					action: {
+						type: TimelineActionType.Marker
+					}
+				}
+			]);
+		});
+
+		it("rejects playback instructions targeting indirect descendants", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const descendant: Playable = new Playable();
+
+			parent.addChild(child);
+			child.addChild(descendant);
+
+			expect(() => parent.at(2).play(descendant)).toThrow(Error);
+		});
+
+		it("rejects invalid loop configuration", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(() => parent.at(2).loop(child, { iterations: 0 })).toThrow(RangeError);
+		});
+
+		it("rejects invalid child seek positions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(() => parent.at(2).seekMillis(child, Infinity)).toThrow(RangeError);
+		});
+
+		it("replaces temporal markers with child playback instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			const point: TimelinePoint = parent.at(2);
+
+			expect(point.play(child)).toBe(point);
+			expect(getTimeline(parent).size).toBe(1);
+		});
+
+		it("removes scheduled instructions when detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const otherChild: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.addChild(otherChild);
+
+			child.at(10);
+
+			parent.at(2).play(child).play(otherChild);
+			parent.at(5).pause(child);
+			parent.at(8).stop(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(1);
+			expect(parent.duration).toBe(2);
+			expect(child.duration).toBe(10);
+			expect(child.parent).toBeNull();
+		});
+
+		it("does not restore removed instructions when reattaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.removeChild(child);
+			parent.addChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(parent.duration).toBe(0);
+		});
+
+		it("preserves other action types when detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const callback: TimelineCallback = (): void => {};
+
+			parent.addChild(child);
+
+			parent.at(2).play(child).call(callback);
+			parent.at(5);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(2);
+			expect(parent.duration).toBe(5);
+		});
+
+		it("preserves child instructions when clearing only markers", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2);
+			parent.at(2).play(child);
+
+			parent.clearAt(2, { markersOnly: true });
+
+			expect(getTimeline(parent).size).toBe(1);
+			expect(parent.duration).toBe(2);
+		});
+
+		it("removes cleared instructions from the child index", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.clearAt(2);
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+		});
+
+		it("clears the child index alongside the timeline", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.clear({ cascade: false });
+			parent.addChild(child);
+			parent.at(5).play(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(parent.duration).toBe(0);
+		});
 	});
 });
