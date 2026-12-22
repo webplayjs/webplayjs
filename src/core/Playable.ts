@@ -26,6 +26,7 @@ import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 import {
 	getPlaybackDuration,
+	getPlaybackElapsedTime,
 	normalizeIterations,
 	normalizeLoopMode,
 	resolvePlaybackPosition,
@@ -587,9 +588,7 @@ export class Playable {
 	}
 
 	private getElapsedTimeForPosition(position: PlaybackPosition): number {
-		const iterationTime: number = position.isReversed ? this.durationTime - position.position : position.position;
-
-		return position.iterationIndex * this.durationTime + iterationTime;
+		return getPlaybackElapsedTime(position, this.durationTime);
 	}
 
 	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
