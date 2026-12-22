@@ -166,3 +166,16 @@ export const resolveSeekPosition = (
 		isReversed: isReverseIteration(mode, position.iterationIndex)
 	};
 };
+
+/**
+ * Calculates the accumulated playback time corresponding to a timeline position.
+ *
+ * @param position - The effective playback position.
+ * @param duration - The duration of a single iteration in milliseconds.
+ * @returns The accumulated playback time in milliseconds.
+ */
+export const getPlaybackElapsedTime = (position: PlaybackPosition, duration: number): number => {
+	const iterationTime: number = position.isReversed ? duration - position.position : position.position;
+
+	return position.iterationIndex * duration + iterationTime;
+};
