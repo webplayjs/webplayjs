@@ -1,6 +1,7 @@
 import { ChildPlaybackTrack } from "@/core/ChildPlaybackTrack";
 import { Clock } from "@/core/Clock";
 import { EventEmitter } from "@/core/EventEmitter";
+import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
 import { Timeline } from "@/core/Timeline";
 import { TimelinePoint } from "@/core/TimelinePoint";
@@ -24,6 +25,7 @@ import type { TimelineVisit } from "@/interfaces/TimelineVisit";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
+import type { PlaybackDeadlineCallback } from "@/types/PlaybackDeadlineCallback";
 import type { TimelineAction } from "@/types/TimelineAction";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimeValue } from "@/types/TimeValue";
@@ -62,6 +64,7 @@ export class Playable {
 		const { scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
 
 		this.scheduler = scheduler;
+		this.coordinator = PlaybackCoordinator.forScheduler(scheduler);
 		this.clock = new Clock(timeSource ?? ((): number => scheduler.currentTime));
 	}
 
@@ -407,7 +410,7 @@ export class Playable {
 
 		this.timeline.clearAt(milliseconds, markersOnly);
 
-		Playable.applyDurationUpdates(updates);
+		Playable.applyDurationUpdates(updates, this);
 	}
 
 	/**
@@ -561,6 +564,7 @@ export class Playable {
 	private readonly triggerExecutor: TimelineTriggerExecutor = new TimelineTriggerExecutor(this.timeline);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
+	private readonly coordinator: PlaybackCoordinator;
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
@@ -590,7 +594,6 @@ export class Playable {
 	private pendingInitialPosition: PlaybackPosition | null = null;
 
 	private positionSnapshot: PlaybackPosition | null = null;
-	private subscriptionId: number | null = null;
 
 	private parentPlayable: Playable | null = null;
 	private readonly childPlayables: Set<Playable> = new Set<Playable>();
@@ -749,7 +752,7 @@ export class Playable {
 		}
 	}
 
-	private static applyDurationUpdates(updates: readonly PlayableDurationUpdate[]): void {
+	private static applyDurationUpdates(updates: readonly PlayableDurationUpdate[], timelineOwner?: Playable): void {
 		const notifications: (() => void)[] = [];
 
 		for (const update of updates) {
@@ -765,13 +768,17 @@ export class Playable {
 
 			playable.childTrackEndTime = update.childTrackEndTime;
 
-			if (playable.durationTime === update.duration) {
-				continue;
+			if (playable.durationTime !== update.duration) {
+				playable.applyDuration(update.duration, update.playbackDuration);
+
+				notifications.push(playable.createDurationChangeNotification());
 			}
 
-			playable.applyDuration(update.duration, update.playbackDuration);
+			playable.refreshDeadline();
+		}
 
-			notifications.push(playable.createDurationChangeNotification());
+		if (updates.length === EMPTY_SIZE) {
+			timelineOwner?.refreshDeadline();
 		}
 
 		Playable.dispatchPlaybackNotifications(notifications);
@@ -800,6 +807,14 @@ export class Playable {
 			throw new Error("Target playable must be a direct child.");
 		}
 
+		const position: PlaybackPosition | null =
+			action.type !== TimelineActionType.Marker &&
+			!this.timeline.hasExecutableActions &&
+			this.playbackState === PlaybackState.Playing &&
+			!this.isUpdating
+				? this.playbackPosition
+				: null;
+
 		const id: number = this.timeline.register(time, action);
 
 		let updates: PlayableDurationUpdate[];
@@ -825,7 +840,11 @@ export class Playable {
 			this.timeline.remove(markerId);
 		}
 
-		Playable.applyDurationUpdates(updates);
+		if (position !== null) {
+			this.traversedPosition = position;
+		}
+
+		Playable.applyDurationUpdates(updates, this);
 
 		return id;
 	}
@@ -835,6 +854,14 @@ export class Playable {
 			return;
 		}
 
+		try {
+			this.evaluatePlayback(timestamp);
+		} finally {
+			this.refreshDeadline(true);
+		}
+	}
+
+	private evaluatePlayback(timestamp?: number): void {
 		const elapsedTime: number = this.clock.getTimeAt(timestamp);
 		const targetPosition: PlaybackPosition = this.resolvePositionAt(elapsedTime);
 		const registrationLimit: number = this.timeline.lastRegistrationId;
@@ -853,15 +880,17 @@ export class Playable {
 				}
 			}
 
-			for (const visit of this.traversal.getVisits(
-				this.traversedPosition,
-				targetPosition,
-				this.durationTime,
-				this.playbackMode,
-				registrationLimit
-			)) {
-				if (!this.executeTimelineVisit(visit) || this.haltAfterVisit) {
-					return;
+			if (this.timeline.hasExecutableActions) {
+				for (const visit of this.traversal.getVisits(
+					this.traversedPosition,
+					targetPosition,
+					this.durationTime,
+					this.playbackMode,
+					registrationLimit
+				)) {
+					if (!this.executeTimelineVisit(visit) || this.haltAfterVisit) {
+						return;
+					}
 				}
 			}
 
@@ -876,14 +905,8 @@ export class Playable {
 			this.finish();
 		}
 	}
-
 	private cancelUpdate(): void {
-		if (this.subscriptionId === null) {
-			return;
-		}
-
-		this.scheduler.cancel(this.subscriptionId);
-		this.subscriptionId = null;
+		this.coordinator.cancel(this);
 	}
 
 	private pausePlayback(): boolean {
@@ -961,10 +984,6 @@ export class Playable {
 				this.pauseAllRequested = false;
 
 				if (this.playbackState !== PlaybackState.Playing) {
-					this.subscriptionId = this.scheduler.subscribe((timestamp): void => {
-						this.update(timestamp);
-					});
-
 					this.clock.start();
 					this.playbackState = PlaybackState.Playing;
 
@@ -1254,5 +1273,40 @@ export class Playable {
 		const track: ChildPlaybackTrack = new ChildPlaybackTrack(duration, parent.timeline.getChildEntries(this));
 
 		return Playable.prepareDurationUpdates(parent, parent.timeline.duration, new Map([[this, track]]));
+	}
+
+	private refreshDeadline(nextTick: boolean = false): void {
+		if (this.playbackState !== PlaybackState.Playing || this.isUpdating) {
+			return;
+		}
+
+		const nextTime: number | null =
+			this.pendingInitialPosition === null
+				? this.traversal.getNextDeadline(
+						this.traversedPosition,
+						this.durationTime,
+						this.iterations,
+						this.playbackMode
+					)
+				: this.getElapsedTimeForPosition(this.pendingInitialPosition);
+
+		if (nextTime === null) {
+			this.cancelUpdate();
+
+			return;
+		}
+
+		const timestamp: number = this.scheduler.currentTime;
+		const elapsedTime: number = this.clock.getTimeAt(timestamp);
+		const deadline: number = timestamp - elapsedTime + nextTime;
+
+		this.coordinator.schedule(
+			this,
+			deadline,
+			(...[, currentTimestamp]: Parameters<PlaybackDeadlineCallback>): void => {
+				this.update(currentTimestamp);
+			},
+			nextTick
+		);
 	}
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Playable } from "@/core/Playable";
+import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
 import { PlaybackState } from "@/enums/PlaybackState";
 import type { TimeValue } from "@/types/TimeValue";
@@ -686,7 +687,7 @@ describe("Playable", (): void => {
 			expect(playable.duration).toBe(5);
 			expect(playable.playbackDuration).toBe(Infinity);
 			expect(playable.state).toBe(PlaybackState.Playing);
-			expect(scheduler.size).toBe(1);
+			expect(scheduler.size).toBe(0);
 		});
 
 		it("completes a finite loop at its final position", (): void => {
@@ -783,7 +784,7 @@ describe("Playable", (): void => {
 			playable.loop();
 
 			expect(playable.currentTime).toBe(2);
-			expect(scheduler.size).toBe(1);
+			expect(scheduler.size).toBe(0);
 		});
 
 		it("switches from infinite looping to normal playback", (): void => {
@@ -1567,7 +1568,8 @@ describe("Playable", (): void => {
 			expect(child.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(1);
 			expect(events).toEqual(["play"]);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("suspends and resumes dependent playback", (): void => {
@@ -1595,7 +1597,8 @@ describe("Playable", (): void => {
 
 			expect(child.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(2);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("preserves an explicit pause during an inherited pause", (): void => {
@@ -1668,7 +1671,8 @@ describe("Playable", (): void => {
 			expect(grandchild.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(1);
 			expect(grandchild.currentTime).toBe(1);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("reconciles playback when independence changes", (): void => {
@@ -1749,7 +1753,8 @@ describe("Playable", (): void => {
 			expect(dependent.currentTime).toBe(0);
 			expect(independent.state).toBe(PlaybackState.Playing);
 			expect(grandchild.state).toBe(PlaybackState.Playing);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 			expect(events).toEqual(["stop"]);
 		});
 
@@ -1908,7 +1913,8 @@ describe("Playable", (): void => {
 
 				expect(child.state).toBe(PlaybackState.Playing);
 				expect(grandchild.state).toBe(PlaybackState.Playing);
-				expect(context.scheduler.size).toBe(3);
+				expect(context.scheduler.size).toBe(1);
+				expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(3);
 			});
 
 			it("propagates forced pauses through stopped descendants", (): void => {
@@ -2276,7 +2282,8 @@ describe("Playable", (): void => {
 			expect(child.currentTime).toBe(1);
 			expect(grandchild.currentTime).toBe(1);
 			expect(child.duration).toBe(5);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("releases inherited restrictions from preserved children", (): void => {
@@ -2560,7 +2567,8 @@ describe("Playable", (): void => {
 
 			expect(events).toEqual(["new"]);
 			expect(child.state).toBe(PlaybackState.Playing);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("preserves notification ordering across independent roots", (): void => {
