@@ -364,4 +364,29 @@ describe("Playable hierarchical duration", (): void => {
 		expect(() => parent.clearAtMillis(Number.MAX_VALUE)).toThrow(RangeError);
 		expect(parent.duration).toBe(Number.MAX_VALUE / 1000);
 	});
+
+	it("preserves the parent duration when removing an unscheduled child", (): void => {
+		const parent: Playable = new Playable();
+		const scheduledChild: Playable = new Playable();
+		const unscheduledChild: Playable = new Playable();
+		const durations: number[] = [];
+
+		parent.addChild(scheduledChild);
+		parent.addChild(unscheduledChild);
+
+		scheduledChild.at(5);
+		unscheduledChild.at(20);
+		parent.at(2).play(scheduledChild);
+
+		parent.on("durationChange", (duration): void => {
+			durations.push(duration);
+		});
+
+		parent.removeChild(unscheduledChild);
+
+		expect(parent.duration).toBe(7);
+		expect(unscheduledChild.parent).toBeNull();
+		expect(unscheduledChild.duration).toBe(20);
+		expect(durations).toEqual([]);
+	});
 });

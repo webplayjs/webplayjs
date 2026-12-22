@@ -399,7 +399,7 @@ export class Playable {
 			);
 		}
 
-		const updates: PlayableDurationUpdate[] = this.prepareDurationUpdates(
+		const updates: PlayableDurationUpdate[] = Playable.prepareDurationUpdates(
 			this,
 			this.timeline.getDurationExcluding(identifiers),
 			tracks
@@ -509,21 +509,27 @@ export class Playable {
 			return;
 		}
 
-		const entries: readonly TimelineChildEntry[] = this.timeline.getChildEntries(child);
-		const identifiers: Set<number> = new Set(entries.map((entry) => entry.id));
+		let updates: PlayableDurationUpdate[] | null = null;
 
-		const updates: PlayableDurationUpdate[] = this.prepareDurationUpdates(
-			this,
-			this.timeline.getDurationExcluding(identifiers),
-			new Map([[child, null]])
-		);
+		if (this.childTracks.has(child)) {
+			const entries: readonly TimelineChildEntry[] = this.timeline.getChildEntries(child);
+			const identifiers: Set<number> = new Set(entries.map((entry) => entry.id));
+
+			updates = Playable.prepareDurationUpdates(
+				this,
+				this.timeline.getDurationExcluding(identifiers),
+				new Map([[child, null]])
+			);
+		}
 
 		this.childPlayables.delete(child);
 		child.parentPlayable = null;
 
 		this.timeline.removeChildActions(child);
 
-		Playable.applyDurationUpdates(updates);
+		if (updates !== null) {
+			Playable.applyDurationUpdates(updates);
+		}
 
 		child.synchronizePlayback();
 	}
@@ -808,7 +814,7 @@ export class Playable {
 				);
 			}
 
-			updates = this.prepareDurationUpdates(this, this.timeline.duration, tracks);
+			updates = Playable.prepareDurationUpdates(this, this.timeline.duration, tracks);
 		} catch (error) {
 			this.timeline.remove(id);
 
@@ -1189,7 +1195,7 @@ export class Playable {
 		return maximumTime;
 	}
 
-	private prepareDurationUpdates(
+	private static prepareDurationUpdates(
 		initialPlayable: Playable,
 		timelineDuration: number,
 		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>
@@ -1247,6 +1253,6 @@ export class Playable {
 
 		const track: ChildPlaybackTrack = new ChildPlaybackTrack(duration, parent.timeline.getChildEntries(this));
 
-		return parent.prepareDurationUpdates(parent, parent.timeline.duration, new Map([[this, track]]));
+		return Playable.prepareDurationUpdates(parent, parent.timeline.duration, new Map([[this, track]]));
 	}
 }
