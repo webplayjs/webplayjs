@@ -292,6 +292,33 @@ export class Timeline {
 		return entries.sort((a, b): number => (a.time === b.time ? a.id - b.id : a.time - b.time));
 	}
 
+	/**
+	 * Calculates the timeline duration excluding the specified entries.
+	 *
+	 * Does not modify the registered timeline.
+	 *
+	 * @param identifiers - The identifiers of the entries to exclude.
+	 * @returns The resulting timeline duration in milliseconds.
+	 */
+	public getDurationExcluding(identifiers: ReadonlySet<number>): number {
+		const maximumTime: number = this.duration;
+		const bucket: TimelineBucket | undefined = this.buckets.get(maximumTime);
+
+		if (bucket === undefined || this.hasRemainingEntries(bucket, identifiers)) {
+			return maximumTime;
+		}
+
+		let duration: number = INITIAL_TIME;
+
+		for (const candidate of this.buckets.values()) {
+			if (candidate.time > duration && this.hasRemainingEntries(candidate, identifiers)) {
+				duration = candidate.time;
+			}
+		}
+
+		return duration;
+	}
+
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
 	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
 	private readonly childEntries: Map<Playable, Set<number>> = new Map();
@@ -335,5 +362,15 @@ export class Timeline {
 		if (!Number.isFinite(time) || time < INITIAL_TIME) {
 			throw new RangeError("Invalid timeline position.");
 		}
+	}
+
+	private hasRemainingEntries(bucket: TimelineBucket, identifiers: ReadonlySet<number>): boolean {
+		for (const id of bucket.entries.keys()) {
+			if (!identifiers.has(id)) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

@@ -1,3 +1,4 @@
+import { ChildPlaybackTrack } from "@/core/ChildPlaybackTrack";
 import { Clock } from "@/core/Clock";
 import { EventEmitter } from "@/core/EventEmitter";
 import { Scheduler } from "@/core/Scheduler";
@@ -10,12 +11,15 @@ import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
+import type { PlayableDurationUpdate } from "@/interfaces/PlayableDurationUpdate";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
 import type { PlayableOptions } from "@/interfaces/PlayableOptions";
 import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
+import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
@@ -40,6 +44,7 @@ const SINGLE_ITERATION: number = 1;
 const DEFAULT_LOOP_ITERATIONS: number = Infinity;
 const FIRST_ITERATION: number = 0;
 const ITERATION_INCREMENT: number = 1;
+const EMPTY_SIZE: number = 0;
 
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
@@ -326,14 +331,9 @@ export class Playable {
 				: null;
 
 		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
-			const id: number = this.registerTimelineAction(milliseconds, action);
+			const id: number = this.registerTimelineAction(milliseconds, action, markerId);
 
-			if (markerId !== null) {
-				this.timeline.remove(markerId);
-				markerId = null;
-			}
-
-			this.synchronizeDuration();
+			markerId = null;
 
 			if (
 				milliseconds === INITIAL_TIME &&
@@ -346,8 +346,6 @@ export class Playable {
 
 		if (callback !== undefined) {
 			point.call(callback);
-		} else {
-			this.synchronizeDuration();
 		}
 
 		return point;
@@ -372,8 +370,44 @@ export class Playable {
 	 * @param options - The scope of the cleanup operation.
 	 */
 	public clearAtMillis(time: number, options: ClearAtOptions = {}): void {
-		this.timeline.clearAt(normalizeMillis(time), options.markersOnly ?? false);
-		this.synchronizeDuration();
+		const milliseconds: number = normalizeMillis(time);
+		const markersOnly: boolean = options.markersOnly ?? false;
+
+		const entries: TimelineEntry[] = this.timeline
+			.getEntriesAt(milliseconds)
+			.filter((entry) => !markersOnly || entry.action.type === TimelineActionType.Marker);
+
+		const identifiers: Set<number> = new Set(entries.map((entry) => entry.id));
+		const tracks: Map<Playable, ChildPlaybackTrack | null> = new Map();
+
+		for (const entry of entries) {
+			if (entry.action.type !== TimelineActionType.Child || tracks.has(entry.action.child)) {
+				continue;
+			}
+
+			const child: Playable = entry.action.child;
+
+			const remainingEntries: TimelineChildEntry[] = this.timeline
+				.getChildEntries(child)
+				.filter((childEntry) => childEntry.time !== milliseconds);
+
+			tracks.set(
+				child,
+				remainingEntries.length === EMPTY_SIZE
+					? null
+					: new ChildPlaybackTrack(child.durationTime, remainingEntries)
+			);
+		}
+
+		const updates: PlayableDurationUpdate[] = this.prepareDurationUpdates(
+			this,
+			this.timeline.getDurationExcluding(identifiers),
+			tracks
+		);
+
+		this.timeline.clearAt(milliseconds, markersOnly);
+
+		Playable.applyDurationUpdates(updates);
 	}
 
 	/**
@@ -471,14 +505,25 @@ export class Playable {
 	 * @param child - The child playable to remove.
 	 */
 	public removeChild(child: Playable): void {
-		if (!this.childPlayables.delete(child)) {
+		if (!this.childPlayables.has(child)) {
 			return;
 		}
 
+		const entries: readonly TimelineChildEntry[] = this.timeline.getChildEntries(child);
+		const identifiers: Set<number> = new Set(entries.map((entry) => entry.id));
+
+		const updates: PlayableDurationUpdate[] = this.prepareDurationUpdates(
+			this,
+			this.timeline.getDurationExcluding(identifiers),
+			new Map([[child, null]])
+		);
+
+		this.childPlayables.delete(child);
 		child.parentPlayable = null;
 
 		this.timeline.removeChildActions(child);
-		this.synchronizeDuration();
+
+		Playable.applyDurationUpdates(updates);
 
 		child.synchronizePlayback();
 	}
@@ -493,8 +538,11 @@ export class Playable {
 	 */
 	public clear(options: ClearOptions = {}): void {
 		const transitions: PlaybackTransition[] = [];
+		const updates: PlayableDurationUpdate[] = this.prepareParentDurationUpdates(INITIAL_TIME);
 
 		this.clearBranch(options.cascade ?? true, transitions);
+
+		Playable.applyDurationUpdates(updates);
 
 		Playable.emitPlaybackTransitions(transitions);
 		Playable.updateStartedPlayables(transitions);
@@ -506,6 +554,7 @@ export class Playable {
 	private readonly timeline: Timeline = new Timeline();
 	private readonly triggerExecutor: TimelineTriggerExecutor = new TimelineTriggerExecutor(this.timeline);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
+	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
@@ -520,6 +569,7 @@ export class Playable {
 	private playbackDurationTime: number = INITIAL_TIME;
 	private notifiedDurationTime: number = INITIAL_TIME;
 	private notifiedPlaybackDurationTime: number = INITIAL_TIME;
+	private childTrackEndTime: number = INITIAL_TIME;
 
 	private traversedPosition: PlaybackPosition = {
 		position: INITIAL_TIME,
@@ -657,17 +707,10 @@ export class Playable {
 		}
 	}
 
-	private synchronizeDuration(): void {
-		const milliseconds: number = this.timeline.duration;
-
-		if (milliseconds === this.durationTime) {
-			return;
-		}
-
-		const playbackDuration: number = getPlaybackDuration(milliseconds, this.iterations);
+	private applyDuration(duration: number, playbackDuration: number): void {
 		const previousPosition: PlaybackPosition = this.resolvePositionAt(this.clock.currentTime);
 
-		this.durationTime = milliseconds;
+		this.durationTime = duration;
 		this.playbackDurationTime = playbackDuration;
 
 		const position: PlaybackPosition = {
@@ -698,8 +741,34 @@ export class Playable {
 		if (this.activeVisit !== null) {
 			this.haltAfterVisit = true;
 		}
+	}
 
-		this.notifyDurationChange();
+	private static applyDurationUpdates(updates: readonly PlayableDurationUpdate[]): void {
+		const notifications: (() => void)[] = [];
+
+		for (const update of updates) {
+			const playable: Playable = update.playable;
+
+			for (const [child, track] of update.tracks) {
+				if (track === null) {
+					playable.childTracks.delete(child);
+				} else {
+					playable.childTracks.set(child, track);
+				}
+			}
+
+			playable.childTrackEndTime = update.childTrackEndTime;
+
+			if (playable.durationTime === update.duration) {
+				continue;
+			}
+
+			playable.applyDuration(update.duration, update.playbackDuration);
+
+			notifications.push(playable.createDurationChangeNotification());
+		}
+
+		Playable.dispatchPlaybackNotifications(notifications);
 	}
 
 	private notifyDurationChange(): void {
@@ -710,21 +779,49 @@ export class Playable {
 			return;
 		}
 
+		Playable.dispatchPlaybackNotifications([this.createDurationChangeNotification()]);
+	}
+
+	private createDurationChangeNotification(): () => void {
 		this.notifiedDurationTime = this.durationTime;
 		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
 
-		this.emitPlaybackEvent("durationChange", this.duration, this.playbackDuration);
+		return this.createPlaybackNotification("durationChange", this.duration, this.playbackDuration);
 	}
 
-	private registerTimelineAction(time: number, action: TimelineAction): number {
+	private registerTimelineAction(time: number, action: TimelineAction, markerId: number | null = null): number {
 		if (action.type === TimelineActionType.Child && !this.childPlayables.has(action.child)) {
 			throw new Error("Target playable must be a direct child.");
 		}
-		if (time > this.durationTime) {
-			getPlaybackDuration(time, this.iterations);
+
+		const id: number = this.timeline.register(time, action);
+
+		let updates: PlayableDurationUpdate[];
+
+		try {
+			const tracks: Map<Playable, ChildPlaybackTrack | null> = new Map();
+
+			if (action.type === TimelineActionType.Child) {
+				tracks.set(
+					action.child,
+					new ChildPlaybackTrack(action.child.durationTime, this.timeline.getChildEntries(action.child))
+				);
+			}
+
+			updates = this.prepareDurationUpdates(this, this.timeline.duration, tracks);
+		} catch (error) {
+			this.timeline.remove(id);
+
+			throw error;
 		}
 
-		return this.timeline.register(time, action);
+		if (markerId !== null) {
+			this.timeline.remove(markerId);
+		}
+
+		Playable.applyDurationUpdates(updates);
+
+		return id;
 	}
 
 	private update(): void {
@@ -948,6 +1045,8 @@ export class Playable {
 		this.notificationGeneration = Symbol();
 		this.events.clear();
 		this.timeline.clear();
+		this.childTracks.clear();
+		this.childTrackEndTime = INITIAL_TIME;
 
 		this.playbackIntent = PlaybackState.Stopped;
 		this.playbackState = PlaybackState.Stopped;
@@ -1061,5 +1160,93 @@ export class Playable {
 				this.executeTimelineVisit(visit);
 			}
 		};
+	}
+
+	private getProjectedChildTrackEndTime(changes: ReadonlyMap<Playable, ChildPlaybackTrack | null>): number {
+		let maximumTime: number = this.childTrackEndTime;
+
+		for (const [child, track] of changes) {
+			const previousTime: number = this.childTracks.get(child)?.endTime ?? INITIAL_TIME;
+			const nextTime: number = track?.endTime ?? INITIAL_TIME;
+
+			if (previousTime === this.childTrackEndTime && nextTime < previousTime) {
+				maximumTime = INITIAL_TIME;
+
+				for (const [existingChild, existingTrack] of this.childTracks) {
+					if (!changes.has(existingChild)) {
+						maximumTime = Math.max(maximumTime, existingTrack.endTime);
+					}
+				}
+
+				break;
+			}
+		}
+
+		for (const track of changes.values()) {
+			maximumTime = Math.max(maximumTime, track?.endTime ?? INITIAL_TIME);
+		}
+
+		return maximumTime;
+	}
+
+	private prepareDurationUpdates(
+		initialPlayable: Playable,
+		timelineDuration: number,
+		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>
+	): PlayableDurationUpdate[] {
+		const updates: PlayableDurationUpdate[] = [];
+
+		let playable: Playable = initialPlayable;
+
+		let localDuration: number = timelineDuration;
+		let trackChanges: ReadonlyMap<Playable, ChildPlaybackTrack | null> = tracks;
+
+		while (true) {
+			const childTrackEndTime: number = playable.getProjectedChildTrackEndTime(trackChanges);
+			const duration: number = Math.max(localDuration, childTrackEndTime);
+
+			if (duration === playable.durationTime && trackChanges.size === EMPTY_SIZE) {
+				break;
+			}
+
+			const playbackDuration: number = getPlaybackDuration(duration, playable.iterations);
+
+			updates.push({
+				playable,
+				duration,
+				playbackDuration,
+				childTrackEndTime,
+				tracks: trackChanges
+			});
+
+			const parent: Playable | null = playable.parentPlayable;
+
+			if (parent === null || duration === playable.durationTime || !parent.childTracks.has(playable)) {
+				break;
+			}
+
+			const track: ChildPlaybackTrack = new ChildPlaybackTrack(
+				duration,
+				parent.timeline.getChildEntries(playable)
+			);
+
+			trackChanges = new Map([[playable, track]]);
+			localDuration = parent.timeline.duration;
+			playable = parent;
+		}
+
+		return updates;
+	}
+
+	private prepareParentDurationUpdates(duration: number): PlayableDurationUpdate[] {
+		const parent: Playable | null = this.parentPlayable;
+
+		if (parent === null || !parent.childTracks.has(this)) {
+			return [];
+		}
+
+		const track: ChildPlaybackTrack = new ChildPlaybackTrack(duration, parent.timeline.getChildEntries(this));
+
+		return parent.prepareDurationUpdates(parent, parent.timeline.duration, new Map([[this, track]]));
 	}
 }
