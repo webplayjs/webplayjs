@@ -62,7 +62,7 @@ export class Playable {
 		const { scheduler = Scheduler.shared, timeSource }: PlayableOptions = options;
 
 		this.scheduler = scheduler;
-		this.clock = new Clock(timeSource);
+		this.clock = new Clock(timeSource ?? ((): number => scheduler.currentTime));
 	}
 
 	/**
@@ -830,12 +830,12 @@ export class Playable {
 		return id;
 	}
 
-	private update(): void {
+	private update(timestamp?: number): void {
 		if (this.playbackState !== PlaybackState.Playing || this.isUpdating) {
 			return;
 		}
 
-		const elapsedTime: number = this.clock.currentTime;
+		const elapsedTime: number = this.clock.getTimeAt(timestamp);
 		const targetPosition: PlaybackPosition = this.resolvePositionAt(elapsedTime);
 		const registrationLimit: number = this.timeline.lastRegistrationId;
 
@@ -961,8 +961,8 @@ export class Playable {
 				this.pauseAllRequested = false;
 
 				if (this.playbackState !== PlaybackState.Playing) {
-					this.subscriptionId = this.scheduler.subscribe((): void => {
-						this.update();
+					this.subscriptionId = this.scheduler.subscribe((timestamp): void => {
+						this.update(timestamp);
 					});
 
 					this.clock.start();

@@ -21,11 +21,22 @@ export class Clock {
 	 * Returns the current temporal position in milliseconds.
 	 */
 	public get currentTime(): number {
+		return this.getTimeAt();
+	}
+
+	/**
+	 * Returns the temporal position at a specified source timestamp.
+	 *
+	 * @param timestamp - A timestamp from the clock's monotonic time source.
+	 * Defaults to reading the current time source.
+	 * @returns The temporal position in milliseconds.
+	 */
+	public getTimeAt(timestamp?: number): number {
 		if (this.startTime === null) {
 			return this.pausedTime;
 		}
 
-		return this.timeSource() - this.startTime;
+		return (timestamp ?? this.timeSource()) - this.startTime;
 	}
 
 	/**
@@ -39,26 +50,30 @@ export class Clock {
 	 * Starts or resumes the clock from its current temporal position.
 	 *
 	 * Has no effect if the clock is already running.
+	 *
+	 * @param timestamp - The optional source timestamp at which playback starts.
 	 */
-	public start(): void {
+	public start(timestamp?: number): void {
 		if (this.isRunning) {
 			return;
 		}
 
-		this.startTime = this.timeSource() - this.pausedTime;
+		this.startTime = (timestamp ?? this.timeSource()) - this.pausedTime;
 	}
 
 	/**
 	 * Pauses the clock and preserves its current temporal position.
 	 *
 	 * Has no effect if the clock is already paused.
+	 *
+	 * @param timestamp - The optional source timestamp at which playback pauses.
 	 */
-	public pause(): void {
+	public pause(timestamp?: number): void {
 		if (!this.isRunning) {
 			return;
 		}
 
-		this.pausedTime = this.currentTime;
+		this.pausedTime = this.getTimeAt(timestamp);
 		this.startTime = null;
 	}
 
@@ -66,15 +81,16 @@ export class Clock {
 	 * Sets the temporal position without changing the running state.
 	 *
 	 * @param time - The target position in milliseconds.
+	 * @param timestamp - The optional source timestamp at which the position is set.
 	 * @throws {RangeError} If the time is negative or not finite.
 	 */
-	public seek(time: number): void {
+	public seek(time: number, timestamp?: number): void {
 		if (!Number.isFinite(time) || time < INITIAL_TIME) {
 			throw new RangeError(INVALID_TIME_MESSAGE);
 		}
 
 		if (this.isRunning) {
-			this.startTime = this.timeSource() - time;
+			this.startTime = (timestamp ?? this.timeSource()) - time;
 		} else {
 			this.pausedTime = time;
 		}
@@ -82,9 +98,11 @@ export class Clock {
 
 	/**
 	 * Resets the temporal position to zero without changing the running state.
+	 *
+	 * @param timestamp - The optional source timestamp at which the clock resets.
 	 */
-	public reset(): void {
-		this.seek(INITIAL_TIME);
+	public reset(timestamp?: number): void {
+		this.seek(INITIAL_TIME, timestamp);
 	}
 
 	/**

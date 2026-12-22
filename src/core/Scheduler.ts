@@ -219,6 +219,13 @@ export class Scheduler {
 		this.deactivate();
 	}
 
+	/**
+	 * Returns the current timestamp from the scheduler's monotonic time source.
+	 */
+	public get currentTime(): number {
+		return this.timeSource();
+	}
+
 	private static sharedInstance: Scheduler | undefined;
 
 	private readonly backgroundInterval: number;

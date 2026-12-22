@@ -122,6 +122,15 @@ describe("Clock", () => {
 
 			expect(clock.currentTime).toBe(4500);
 		});
+
+		it("starts playback from an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+
+			expect(clock.currentTime).toBe(300);
+			expect(clock.isRunning).toBe(true);
+		});
 	});
 
 	describe("pause", () => {
@@ -150,6 +159,16 @@ describe("Clock", () => {
 			clock.pause();
 
 			expect(clock.currentTime).toBe(1000);
+		});
+
+		it("pauses playback at an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.pause(2200);
+
+			expect(clock.currentTime).toBe(200);
+			expect(clock.isRunning).toBe(false);
 		});
 	});
 
@@ -220,6 +239,16 @@ describe("Clock", () => {
 			expect(clock.currentTime).toBe(1500);
 			expect(clock.isRunning).toBe(false);
 		});
+
+		it("seeks using an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.seek(750, 2200);
+
+			expect(clock.currentTime).toBe(850);
+			expect(clock.isRunning).toBe(true);
+		});
 	});
 
 	describe("reset", () => {
@@ -282,6 +311,35 @@ describe("Clock", () => {
 
 			expect(clock.currentTime).toBe(0);
 			expect(clock.isRunning).toBe(false);
+		});
+
+		it("resets running playback at an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.reset(2250);
+
+			expect(clock.currentTime).toBe(50);
+			expect(clock.isRunning).toBe(true);
+		});
+	});
+
+	describe("getTimeAt", (): void => {
+		it("resolves elapsed time using an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+
+			expect(clock.getTimeAt(2200)).toBe(200);
+			expect(clock.currentTime).toBe(300);
+		});
+
+		it("preserves the position of a paused clock", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.seek(500);
+
+			expect(clock.getTimeAt(2200)).toBe(500);
 		});
 	});
 });

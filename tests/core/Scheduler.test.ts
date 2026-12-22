@@ -1176,4 +1176,18 @@ describe("Scheduler", () => {
 			expect(scheduler.size).toBe(0);
 		});
 	});
+
+	describe("currentTime", (): void => {
+		it("returns the current monotonic source timestamp", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const scheduler: Scheduler = new Scheduler({
+				environment,
+				timeSource: environment.timeSource
+			});
+
+			environment.advanceTime(1250);
+
+			expect(scheduler.currentTime).toBe(1250);
+		});
+	});
 });
