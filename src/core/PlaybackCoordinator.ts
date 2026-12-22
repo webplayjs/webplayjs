@@ -7,6 +7,7 @@ import type { PlaybackDeadlineCallback } from "@/types/PlaybackDeadlineCallback"
 const INITIAL_IDENTIFIER: number = 1;
 const INITIAL_DELAY: number = 0;
 const EMPTY_SIZE: number = 0;
+const PLAYBACK_PRIORITY: number = Number.MAX_VALUE;
 
 const compareDeadlines = (a: PlaybackDeadline, b: PlaybackDeadline): number => {
 	if (a.timestamp === b.timestamp) {
@@ -54,9 +55,16 @@ export class PlaybackCoordinator {
 	 * @param playable - The playable requiring evaluation.
 	 * @param timestamp - The source timestamp at which evaluation is required.
 	 * @param callback - The synchronous evaluation callback.
+	 * @param nextTick - Whether execution must be deferred until the next scheduler tick
+	 * when a tick is already being processed.
 	 * @throws {RangeError} If the timestamp or registration identifier is invalid.
 	 */
-	public schedule(playable: Playable, timestamp: number, callback: PlaybackDeadlineCallback): void {
+	public schedule(
+		playable: Playable,
+		timestamp: number,
+		callback: PlaybackDeadlineCallback,
+		nextTick: boolean = false
+	): void {
 		if (!Number.isFinite(timestamp)) {
 			throw new RangeError("Invalid playback deadline.");
 		}
@@ -76,7 +84,7 @@ export class PlaybackCoordinator {
 
 		this.entries.set(playable, entry);
 
-		if (this.shouldDefer(entry)) {
+		if ((nextTick && this.processingTimestamp !== null) || this.shouldDefer(entry)) {
 			this.deferredEntries.set(playable, entry);
 		} else {
 			this.deadlines.insert(entry);
@@ -158,9 +166,13 @@ export class PlaybackCoordinator {
 		if (timestamp !== null) {
 			const delay: number = Math.max(INITIAL_DELAY, timestamp - this.scheduler.currentTime);
 
-			this.registrationId = this.scheduler.schedule((currentTimestamp): void => {
-				this.execute(currentTimestamp);
-			}, delay);
+			this.registrationId = this.scheduler.schedule(
+				(currentTimestamp): void => {
+					this.execute(currentTimestamp);
+				},
+				delay,
+				PLAYBACK_PRIORITY
+			);
 
 			this.scheduledTimestamp = timestamp;
 		}

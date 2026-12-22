@@ -80,6 +80,10 @@ export class Timeline {
 		bucket.entries.set(id, entry);
 		this.entryBuckets.set(id, bucket);
 
+		if (action.type !== TimelineActionType.Marker) {
+			this.executableActionCount++;
+		}
+
 		if (action.type === TimelineActionType.Child) {
 			let identifiers: Set<number> | undefined = this.childEntries.get(action.child);
 
@@ -183,6 +187,10 @@ export class Timeline {
 
 		const entry: TimelineEntry = bucket.entries.get(id) as TimelineEntry;
 
+		if (entry.action.type !== TimelineActionType.Marker) {
+			this.executableActionCount--;
+		}
+
 		if (entry.action.type === TimelineActionType.Child) {
 			const identifiers: Set<number> = this.childEntries.get(entry.action.child) as Set<number>;
 
@@ -259,6 +267,7 @@ export class Timeline {
 		this.timesDirty = false;
 		this.maximumTime = INITIAL_TIME;
 		this.durationDirty = false;
+		this.executableActionCount = EMPTY_SIZE;
 	}
 
 	/**
@@ -332,6 +341,10 @@ export class Timeline {
 	public getNextActionTime(time: number, reversed: boolean = false, includeCurrent: boolean = false): number | null {
 		this.validateTime(time);
 
+		if (!this.hasExecutableActions) {
+			return null;
+		}
+
 		const times: readonly number[] = this.getOrderedTimes();
 
 		let index: number = reversed
@@ -356,6 +369,13 @@ export class Timeline {
 		return null;
 	}
 
+	/**
+	 * Indicates whether the timeline contains executable actions.
+	 */
+	public get hasExecutableActions(): boolean {
+		return this.executableActionCount > EMPTY_SIZE;
+	}
+
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
 	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
 	private readonly childEntries: Map<Playable, Set<number>> = new Map();
@@ -365,6 +385,7 @@ export class Timeline {
 	private nextId: number = INITIAL_IDENTIFIER;
 	private maximumTime: number = INITIAL_TIME;
 	private durationDirty: boolean = false;
+	private executableActionCount: number = EMPTY_SIZE;
 
 	private getOrderedTimes(): readonly number[] {
 		if (this.timesDirty) {

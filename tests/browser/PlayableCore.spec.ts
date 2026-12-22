@@ -575,7 +575,7 @@ test.describe("PlayableCore", (): void => {
 					parent.state === states.Stopped &&
 					child.state === states.Stopped;
 
-				const registrationsReleased: boolean = scheduler.size === 1;
+				const registrationsReleased: boolean = scheduler.size === 0;
 
 				await window.temporalCore.waitForFrames();
 
