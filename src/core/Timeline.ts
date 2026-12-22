@@ -319,6 +319,43 @@ export class Timeline {
 		return duration;
 	}
 
+	/**
+	 * Returns the next temporal position containing an executable action.
+	 *
+	 * Marker-only positions are excluded.
+	 *
+	 * @param time - The current position in milliseconds.
+	 * @param reversed - Whether traversal proceeds backwards.
+	 * @param includeCurrent - Whether the current position is included.
+	 * @returns The next executable position, or null if none remains.
+	 */
+	public getNextActionTime(time: number, reversed: boolean = false, includeCurrent: boolean = false): number | null {
+		this.validateTime(time);
+
+		const times: readonly number[] = this.getOrderedTimes();
+
+		let index: number = reversed
+			? this.findIndex(time, includeCurrent) - INDEX_INCREMENT
+			: this.findIndex(time, !includeCurrent);
+
+		const step: number = reversed ? -INDEX_INCREMENT : INDEX_INCREMENT;
+
+		while (index >= INITIAL_INDEX && index < times.length) {
+			const candidateTime: number = times[index] as number;
+			const bucket: TimelineBucket = this.buckets.get(candidateTime) as TimelineBucket;
+
+			for (const entry of bucket.entries.values()) {
+				if (entry.action.type !== TimelineActionType.Marker) {
+					return candidateTime;
+				}
+			}
+
+			index += step;
+		}
+
+		return null;
+	}
+
 	private readonly buckets: Map<number, TimelineBucket> = new Map();
 	private readonly entryBuckets: Map<number, TimelineBucket> = new Map();
 	private readonly childEntries: Map<Playable, Set<number>> = new Map();

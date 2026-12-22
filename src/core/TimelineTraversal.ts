@@ -3,9 +3,10 @@ import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
 import type { LoopMode } from "@/types/LoopMode";
-import { isReverseIteration } from "@/utils/playbackPosition";
+import { getPlaybackDuration, getPlaybackElapsedTime, isReverseIteration } from "@/utils/playbackPosition";
 
 const INITIAL_TIME: number = 0;
+const ITERATION_INCREMENT: number = 1;
 
 /**
  * Traverses programmed timeline positions across playback iterations.
@@ -66,6 +67,71 @@ export class TimelineTraversal {
 				registrationLimit
 			);
 		}
+	}
+
+	/**
+	 * Resolves the next accumulated playback time requiring evaluation.
+	 *
+	 * Evaluations may be required by timeline actions, iteration boundaries
+	 * or natural playback completion.
+	 *
+	 * @param position - The previously evaluated playback position.
+	 * @param duration - The duration of a single iteration in milliseconds.
+	 * @param iterations - The configured number of playback iterations.
+	 * @param mode - The configured playback direction mode.
+	 * @param visitIterationBoundary - Whether iteration boundaries require evaluation.
+	 * @returns The next accumulated playback time, or null if no evaluation is required.
+	 */
+	public getNextDeadline(
+		position: PlaybackPosition,
+		duration: number,
+		iterations: number,
+		mode: LoopMode,
+		visitIterationBoundary: boolean = false
+	): number | null {
+		const playbackDuration: number = getPlaybackDuration(duration, iterations);
+
+		if (duration === INITIAL_TIME) {
+			return INITIAL_TIME;
+		}
+
+		const nextTime: number | null = this.timeline.getNextActionTime(position.position, position.isReversed);
+
+		if (nextTime !== null) {
+			return getPlaybackElapsedTime(
+				{
+					...position,
+					position: nextTime
+				},
+				duration
+			);
+		}
+
+		const nextIteration: number = position.iterationIndex + ITERATION_INCREMENT;
+
+		if (nextIteration < iterations) {
+			if (visitIterationBoundary) {
+				return nextIteration * duration;
+			}
+
+			const isReversed: boolean = isReverseIteration(mode, nextIteration);
+			const initialPosition: number = isReversed ? duration : INITIAL_TIME;
+
+			const nextActionTime: number | null = this.timeline.getNextActionTime(initialPosition, isReversed, true);
+
+			if (nextActionTime !== null) {
+				return getPlaybackElapsedTime(
+					{
+						position: nextActionTime,
+						iterationIndex: nextIteration,
+						isReversed
+					},
+					duration
+				);
+			}
+		}
+
+		return Number.isFinite(playbackDuration) ? playbackDuration : null;
 	}
 
 	private *groupEntries(

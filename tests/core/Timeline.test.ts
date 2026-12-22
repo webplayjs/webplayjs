@@ -415,4 +415,97 @@ describe("Timeline", (): void => {
 			expect(timeline.duration).toBe(0);
 		});
 	});
+
+	describe("getNextActionTime", (): void => {
+		it("skips marker-only positions", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			timeline.register(1000, {
+				type: TimelineActionType.Marker
+			});
+
+			timeline.register(2000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			timeline.register(3000, {
+				type: TimelineActionType.Marker
+			});
+
+			expect(timeline.getNextActionTime(0)).toBe(2000);
+			expect(timeline.getNextActionTime(2000)).toBeNull();
+		});
+
+		it("includes the requested position when specified", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			timeline.register(2000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			expect(timeline.getNextActionTime(2000, false, true)).toBe(2000);
+		});
+
+		it("resolves executable positions in reverse order", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			timeline.register(1000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			timeline.register(2000, {
+				type: TimelineActionType.Marker
+			});
+
+			expect(timeline.getNextActionTime(3000, true)).toBe(1000);
+			expect(timeline.getNextActionTime(1000, true)).toBeNull();
+			expect(timeline.getNextActionTime(1000, true, true)).toBe(1000);
+		});
+
+		it("recognizes executable actions alongside markers", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			timeline.register(2000, {
+				type: TimelineActionType.Marker
+			});
+
+			timeline.register(2000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			expect(timeline.getNextActionTime(0)).toBe(2000);
+		});
+
+		it("returns null when no actions are registered", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			expect(timeline.getNextActionTime(0)).toBeNull();
+		});
+
+		it("excludes removed executable actions", (): void => {
+			const timeline: Timeline = new Timeline();
+
+			const id: number = timeline.register(2000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			timeline.register(2000, {
+				type: TimelineActionType.Marker
+			});
+
+			timeline.remove(id);
+
+			expect(timeline.getNextActionTime(0)).toBeNull();
+		});
+	});
 });
