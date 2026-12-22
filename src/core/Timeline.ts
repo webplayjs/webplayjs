@@ -1,6 +1,7 @@
 import type { Playable } from "@/core/Playable";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineBucket } from "@/interfaces/TimelineBucket";
+import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineAction } from "@/types/TimelineAction";
 
@@ -265,6 +266,30 @@ export class Timeline {
 	 */
 	public get lastRegistrationId(): number {
 		return this.nextId - INDEX_INCREMENT;
+	}
+
+	/**
+	 * Returns the scheduled playback instructions targeting a child.
+	 *
+	 * Entries are ordered chronologically and preserve FIFO ordering
+	 * at shared temporal positions.
+	 *
+	 * @param child - The child whose instructions should be retrieved.
+	 * @returns An ordered snapshot of the child's playback instructions.
+	 */
+	public getChildEntries(child: Playable): readonly TimelineChildEntry[] {
+		const identifiers: Set<number> | undefined = this.childEntries.get(child);
+
+		if (identifiers === undefined) {
+			return [];
+		}
+
+		const entries: TimelineChildEntry[] = Array.from(
+			identifiers,
+			(id): TimelineChildEntry => this.getEntry(id) as TimelineChildEntry
+		);
+
+		return entries.sort((a, b): number => (a.time === b.time ? a.id - b.id : a.time - b.time));
 	}
 
 	private readonly buckets: Map<number, TimelineBucket> = new Map();

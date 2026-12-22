@@ -8,6 +8,7 @@ import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 
@@ -1643,6 +1644,72 @@ describe("Playable timeline", (): void => {
 
 			expect(getTimeline(parent).size).toBe(0);
 			expect(parent.duration).toBe(0);
+		});
+	});
+
+	describe("child instruction indexing", (): void => {
+		it("returns child instructions in chronological and FIFO order", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const otherChild: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.addChild(otherChild);
+
+			parent.at(5).play(child);
+			parent.at(2).pause(child);
+			parent.at(2).play(otherChild);
+			parent.at(2).stop(child);
+			parent.at(1);
+
+			const entries: readonly TimelineChildEntry[] = getTimeline(parent).getChildEntries(child);
+
+			expect(entries.map((entry) => entry.time)).toEqual([2000, 2000, 5000]);
+
+			expect(entries.map((entry) => entry.action.command.operation)).toEqual([
+				TimelineChildOperation.Pause,
+				TimelineChildOperation.Stop,
+				TimelineChildOperation.Play
+			]);
+		});
+
+		it("returns no instructions for an unscheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
+		});
+
+		it("excludes removed child instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.clearAt(2);
+
+			expect(
+				getTimeline(parent)
+					.getChildEntries(child)
+					.map((entry) => entry.time)
+			).toEqual([5000]);
+		});
+
+		it("returns no instructions after detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
 		});
 	});
 });
