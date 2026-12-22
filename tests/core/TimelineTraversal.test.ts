@@ -253,4 +253,142 @@ describe("TimelineTraversal", (): void => {
 			expect(summarizeVisits(visits)).toEqual([[0, 1000, 1000]]);
 		});
 	});
+
+	describe("getNextDeadline", (): void => {
+		const createPosition = (
+			position: number,
+			iterationIndex: number = 0,
+			isReversed: boolean = false
+		): PlaybackPosition => ({
+			position,
+			iterationIndex,
+			isReversed
+		});
+
+		const registerTrigger = (timeline: Timeline, time: number): void => {
+			timeline.register(time, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+		};
+
+		it("resolves the next executable position during forward playback", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+			registerTrigger(timeline, 4000);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(1000), 5000, 1, "normal");
+
+			expect(deadline).toBe(2000);
+		});
+
+		it("resolves the accumulated time of a reverse playback action", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+
+			const deadline: number | null = traversal.getNextDeadline(
+				createPosition(4000, 0, true),
+				5000,
+				1,
+				"reverse"
+			);
+
+			expect(deadline).toBe(3000);
+		});
+
+		it("resolves natural completion after the final action", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(3000), 5000, 1, "normal");
+
+			expect(deadline).toBe(5000);
+		});
+
+		it("includes initial actions from subsequent iterations", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 0);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(4000), 5000, 3, "normal");
+
+			expect(deadline).toBe(5000);
+		});
+
+		it("resolves the next action across iteration boundaries", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(4000), 5000, 3, "normal");
+
+			expect(deadline).toBe(7000);
+		});
+
+		it("accounts for direction changes during ping-pong playback", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(4000), 5000, 3, "pingPong");
+
+			expect(deadline).toBe(8000);
+		});
+
+		it("includes iteration boundaries when explicitly requested", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			registerTrigger(timeline, 2000);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(4000), 5000, 3, "normal", true);
+
+			expect(deadline).toBe(5000);
+		});
+
+		it("skips empty finite iterations until playback completion", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			timeline.register(5000, {
+				type: TimelineActionType.Marker
+			});
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(0), 5000, 10000, "normal");
+
+			expect(deadline).toBe(50000000);
+		});
+
+		it("does not require evaluations for empty infinite playback", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			timeline.register(5000, {
+				type: TimelineActionType.Marker
+			});
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(0), 5000, Infinity, "normal");
+
+			expect(deadline).toBeNull();
+		});
+
+		it("resolves immediate completion for zero-duration playback", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			const deadline: number | null = traversal.getNextDeadline(createPosition(0), 0, 1, "normal");
+
+			expect(deadline).toBe(0);
+		});
+	});
 });
