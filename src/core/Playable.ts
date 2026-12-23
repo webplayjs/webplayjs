@@ -21,6 +21,7 @@ import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
+import type { TimelineRegistrationPosition } from "@/interfaces/TimelineRegistrationPosition";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
@@ -565,6 +566,8 @@ export class Playable {
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
 	private readonly coordinator: PlaybackCoordinator;
+	private readonly timelineRegistrationPositions: WeakMap<TimelineEntry, TimelineRegistrationPosition> =
+		new WeakMap();
 
 	private static pendingNotifications: (() => void)[] = [];
 	private static isDispatchingNotifications: boolean = false;
@@ -807,13 +810,14 @@ export class Playable {
 			throw new Error("Target playable must be a direct child.");
 		}
 
-		const position: PlaybackPosition | null =
+		const registrationPosition: PlaybackPosition | null =
 			action.type !== TimelineActionType.Marker &&
-			!this.timeline.hasExecutableActions &&
-			this.playbackState === PlaybackState.Playing &&
-			!this.isUpdating
-				? this.playbackPosition
+			(this.playbackState === PlaybackState.Playing || this.playbackState === PlaybackState.Paused)
+				? this.resolvePositionAt(this.clock.currentTime)
 				: null;
+
+		const synchronizePosition: boolean =
+			!this.timeline.hasExecutableActions && this.playbackState === PlaybackState.Playing && !this.isUpdating;
 
 		const id: number = this.timeline.register(time, action);
 
@@ -840,8 +844,17 @@ export class Playable {
 			this.timeline.remove(markerId);
 		}
 
-		if (position !== null) {
-			this.traversedPosition = position;
+		if (registrationPosition !== null) {
+			const entry: TimelineEntry = this.timeline.getEntry(id) as TimelineEntry;
+
+			this.timelineRegistrationPositions.set(entry, {
+				generation: this.traversalGeneration,
+				position: registrationPosition
+			});
+
+			if (synchronizePosition) {
+				this.traversedPosition = registrationPosition;
+			}
 		}
 
 		Playable.applyDurationUpdates(updates, this);
@@ -888,7 +901,7 @@ export class Playable {
 					this.playbackMode,
 					registrationLimit
 				)) {
-					if (!this.executeTimelineVisit(visit) || this.haltAfterVisit) {
+					if (!this.executeTimelineVisit(visit, true) || this.haltAfterVisit) {
 						return;
 					}
 				}
@@ -905,6 +918,7 @@ export class Playable {
 			this.finish();
 		}
 	}
+
 	private cancelUpdate(): void {
 		this.coordinator.cancel(this);
 	}
@@ -1152,7 +1166,7 @@ export class Playable {
 		};
 	}
 
-	private executeTimelineVisit(visit: TimelineVisit): boolean {
+	private executeTimelineVisit(visit: TimelineVisit, checkEligibility: boolean = false): boolean {
 		const generation: symbol = this.traversalGeneration;
 		const previousVisit: TimelineVisit | null = this.activeVisit;
 
@@ -1161,6 +1175,10 @@ export class Playable {
 
 		try {
 			for (const entry of visit.entries) {
+				if (checkEligibility && !this.isTimelineEntryEligible(entry, visit.position)) {
+					continue;
+				}
+
 				this.triggerExecutor.execute(entry.id, this);
 
 				if (generation !== this.traversalGeneration) {
@@ -1308,5 +1326,36 @@ export class Playable {
 			},
 			nextTick
 		);
+	}
+
+	private isTimelineEntryEligible(entry: TimelineEntry, position: PlaybackPosition): boolean {
+		const registration: TimelineRegistrationPosition | undefined = this.timelineRegistrationPositions.get(entry);
+
+		if (registration === undefined) {
+			return true;
+		}
+
+		if (
+			registration.generation !== this.traversalGeneration ||
+			position.iterationIndex > registration.position.iterationIndex
+		) {
+			this.timelineRegistrationPositions.delete(entry);
+
+			return true;
+		}
+
+		if (position.iterationIndex < registration.position.iterationIndex) {
+			return false;
+		}
+
+		const eligible: boolean = position.isReversed
+			? position.position < registration.position.position
+			: position.position > registration.position.position;
+
+		if (eligible) {
+			this.timelineRegistrationPositions.delete(entry);
+		}
+
+		return eligible;
 	}
 }

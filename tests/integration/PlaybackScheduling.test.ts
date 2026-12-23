@@ -258,4 +258,185 @@ describe("Playback scheduling", (): void => {
 		expect(playable.state).toBe(PlaybackState.Playing);
 		expect(context.coordinator.size).toBe(1);
 	});
+
+	it("does not execute actions registered behind the current playback position", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(2, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(8, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(10);
+		playable.loop();
+
+		context.environment.advanceTime(6000);
+
+		playable.at(3, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(6, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(7, (time): void => {
+			positions.push(time);
+		});
+
+		advance(context, 1000);
+
+		expect(positions).toEqual([2, 7]);
+
+		advance(context, 9000);
+
+		expect(positions).toEqual([2, 7, 8, 2, 3, 6]);
+	});
+
+	it("excludes new actions from previously crossed iterations", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(2, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(10);
+		playable.loop();
+
+		context.environment.advanceTime(25000);
+
+		playable.at(3, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(7, (time): void => {
+			positions.push(time);
+		});
+
+		advance(context, 2000);
+
+		expect(positions).toEqual([2, 2, 2, 7]);
+
+		advance(context, 6000);
+
+		expect(positions).toEqual([2, 2, 2, 7, 2, 3]);
+	});
+
+	it("respects registration positions during reverse playback", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(8, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(10);
+		playable.loop({ mode: "reverse" });
+
+		context.environment.advanceTime(4000);
+
+		playable.at(7, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(5, (time): void => {
+			positions.push(time);
+		});
+
+		advance(context, 1000);
+
+		expect(positions).toEqual([8, 5]);
+
+		advance(context, 8000);
+
+		expect(positions).toEqual([8, 5, 8, 7]);
+	});
+
+	it("preserves registration eligibility across pause and resume", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(8, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(10);
+		playable.play();
+
+		context.environment.advanceTime(5000);
+
+		playable.pause();
+
+		playable.at(4, (time): void => {
+			positions.push(time);
+		});
+
+		playable.at(6, (time): void => {
+			positions.push(time);
+		});
+
+		playable.play();
+
+		expect(positions).toEqual([]);
+
+		advance(context, 1000);
+
+		expect(positions).toEqual([6]);
+
+		advance(context, 2000);
+
+		expect(positions).toEqual([6, 8]);
+	});
+
+	it("restores action eligibility after seeking to an earlier position", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(8);
+		playable.at(10);
+		playable.play();
+
+		context.environment.advanceTime(5000);
+
+		playable.at(3, (time): void => {
+			positions.push(time);
+		});
+
+		playable.seek(1);
+
+		advance(context, 2000);
+
+		expect(positions).toEqual([3]);
+	});
+
+	it("allows explicit visits to newly registered actions", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const playable: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		playable.at(10);
+		playable.play();
+
+		context.environment.advanceTime(5000);
+
+		playable.at(3, (time): void => {
+			positions.push(time);
+		});
+
+		expect(positions).toEqual([]);
+
+		playable.seek(3);
+
+		expect(positions).toEqual([3]);
+	});
 });
