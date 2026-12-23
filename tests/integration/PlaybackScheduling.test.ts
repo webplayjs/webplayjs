@@ -439,4 +439,222 @@ describe("Playback scheduling", (): void => {
 
 		expect(positions).toEqual([3]);
 	});
+
+	it("executes actions across root playables in chronological order", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const first: Playable = createPlayable(context);
+		const second: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		first.at(2, (): void => {
+			order.push("first:2");
+		});
+
+		first.at(4, (): void => {
+			order.push("first:4");
+		});
+
+		second.at(3, (): void => {
+			order.push("second:3");
+		});
+
+		first.at(10);
+		second.at(10);
+
+		first.play();
+		second.play();
+
+		advance(context, 5000);
+
+		expect(order).toEqual(["first:2", "second:3", "first:4"]);
+		expect(first.currentTime).toBe(5);
+		expect(second.currentTime).toBe(5);
+		expect(context.scheduler.size).toBe(1);
+	});
+
+	it("preserves FIFO ordering across unrelated playables with matching deadlines", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const first: Playable = createPlayable(context);
+		const second: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		first.at(2, (): void => {
+			order.push("first");
+		});
+
+		second.at(2, (): void => {
+			order.push("second");
+		});
+
+		first.play();
+		second.play();
+
+		advance(context, 3000);
+
+		expect(order).toEqual(["first", "second"]);
+		expect(first.state).toBe(PlaybackState.Finished);
+		expect(second.state).toBe(PlaybackState.Finished);
+	});
+
+	it("evaluates dependent children before parent completion", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		parent.addChild(child);
+
+		parent.at(5);
+
+		parent.on("finish", (): void => {
+			order.push("parent:finish");
+		});
+
+		child.at(1, (): void => {
+			order.push("child:1");
+		});
+
+		child.at(5, (): void => {
+			order.push("child:5");
+		});
+
+		child.at(8, (): void => {
+			order.push("child:8");
+		});
+
+		child.at(10);
+
+		parent.play();
+		child.play();
+
+		advance(context, 9000);
+
+		expect(order).toEqual(["child:1", "child:5", "parent:finish"]);
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(5);
+		expect(context.coordinator.size).toBe(0);
+	});
+
+	it("evaluates simultaneous descendant actions before ancestor actions", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const grandchild: Playable = createPlayable(context);
+		const sibling: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		parent.addChild(child);
+		child.addChild(grandchild);
+		parent.addChild(sibling);
+
+		parent.at(2, (): void => {
+			order.push("parent");
+		});
+
+		grandchild.at(2, (): void => {
+			order.push("grandchild");
+		});
+
+		sibling.at(2, (): void => {
+			order.push("sibling");
+		});
+
+		parent.at(10);
+		child.at(10);
+		grandchild.at(10);
+		sibling.at(10);
+
+		parent.play();
+		child.play();
+		grandchild.play();
+		sibling.play();
+
+		advance(context, 3000);
+
+		expect(order).toEqual(["grandchild", "sibling", "parent"]);
+	});
+
+	it("pauses dependent playback at the exact parent action timestamp", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		parent.at(5, (): void => {
+			parent.pause();
+		});
+
+		parent.at(10);
+		child.at(10);
+
+		parent.play();
+		child.play();
+
+		advance(context, 8000);
+
+		expect(parent.state).toBe(PlaybackState.Paused);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(parent.currentTime).toBe(5);
+		expect(child.currentTime).toBe(5);
+		expect(context.scheduler.size).toBe(0);
+	});
+
+	it("does not duplicate descendants ordered before their ancestors", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		parent.addChild(child);
+
+		parent.at(2, (): void => {
+			order.push("parent");
+		});
+
+		child.at(2, (): void => {
+			order.push("child");
+		});
+
+		parent.at(5);
+		child.at(5);
+
+		child.play({ independent: true });
+		parent.play();
+
+		advance(context, 2000);
+
+		expect(order).toEqual(["child", "parent"]);
+		expect(context.coordinator.size).toBe(2);
+	});
+
+	it("preserves processed playables across matching deadline groups", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const first: Playable = createPlayable(context);
+		const second: Playable = createPlayable(context);
+		const order: string[] = [];
+
+		context.coordinator.schedule(first, 1000, (deadline): void => {
+			order.push("first");
+
+			context.coordinator.schedule(second, deadline, (): void => {
+				order.push("second");
+
+				context.coordinator.schedule(first, deadline, (): void => {
+					order.push("deferred");
+				});
+			});
+		});
+
+		advance(context, 1000);
+
+		expect(order).toEqual(["first", "second"]);
+		expect(context.coordinator.size).toBe(1);
+
+		advance(context, 1);
+
+		expect(order).toEqual(["first", "second", "deferred"]);
+		expect(context.coordinator.size).toBe(0);
+	});
 });

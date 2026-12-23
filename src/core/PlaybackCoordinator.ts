@@ -8,6 +8,7 @@ const INITIAL_IDENTIFIER: number = 1;
 const INITIAL_DELAY: number = 0;
 const EMPTY_SIZE: number = 0;
 const PLAYBACK_PRIORITY: number = Number.MAX_VALUE;
+const SINGLE_ENTRY: number = 1;
 
 const compareDeadlines = (a: PlaybackDeadline, b: PlaybackDeadline): number => {
 	if (a.timestamp === b.timestamp) {
@@ -192,20 +193,31 @@ export class PlaybackCoordinator {
 					break;
 				}
 
-				this.deadlines.pop();
-				this.entries.delete(entry.playable);
+				const deadline: number = entry.timestamp;
+				const entries: PlaybackDeadline[] = [];
 
-				if (this.processingTimestamp !== entry.timestamp) {
-					this.processingTimestamp = entry.timestamp;
+				while (this.deadlines.peek()?.timestamp === deadline) {
+					entries.push(this.deadlines.pop() as PlaybackDeadline);
+				}
+
+				if (this.processingTimestamp !== deadline) {
+					this.processingTimestamp = deadline;
 					this.processedPlayables.clear();
 				}
 
-				this.processedPlayables.add(entry.playable);
+				for (const current of PlaybackCoordinator.orderDeadlineGroup(entries)) {
+					if (this.entries.get(current.playable) !== current) {
+						continue;
+					}
 
-				try {
-					entry.callback(entry.timestamp, timestamp);
-				} catch (error) {
-					errors.push(error);
+					this.entries.delete(current.playable);
+					this.processedPlayables.add(current.playable);
+
+					try {
+						current.callback(current.timestamp, timestamp);
+					} catch (error) {
+						errors.push(error);
+					}
 				}
 			}
 		} finally {
@@ -224,5 +236,75 @@ export class PlaybackCoordinator {
 		if (errors.length > EMPTY_SIZE) {
 			throw new AggregateError(errors, "Playback deadline evaluation failed.");
 		}
+	}
+
+	private static orderDeadlineGroup(entries: PlaybackDeadline[]): PlaybackDeadline[] {
+		if (entries.length === SINGLE_ENTRY) {
+			return entries;
+		}
+
+		const owners: Set<Playable> = new Set(entries.map((entry): Playable => entry.playable));
+		const descendants: Map<Playable, PlaybackDeadline[]> = new Map();
+
+		for (const entry of entries) {
+			let ancestor: Playable | null = entry.playable.parent;
+
+			while (ancestor !== null && !owners.has(ancestor)) {
+				ancestor = ancestor.parent;
+			}
+
+			if (ancestor === null) {
+				continue;
+			}
+
+			let children: PlaybackDeadline[] | undefined = descendants.get(ancestor);
+
+			if (children === undefined) {
+				children = [];
+
+				descendants.set(ancestor, children);
+			}
+
+			children.push(entry);
+		}
+
+		if (descendants.size === EMPTY_SIZE) {
+			return entries;
+		}
+
+		const ordered: PlaybackDeadline[] = [];
+		const visited: Set<PlaybackDeadline> = new Set();
+
+		for (const entry of entries) {
+			if (visited.has(entry)) {
+				continue;
+			}
+
+			const pending: PlaybackDeadline[] = [entry];
+			const branch: PlaybackDeadline[] = [];
+
+			while (pending.length > EMPTY_SIZE) {
+				const current: PlaybackDeadline = pending.pop() as PlaybackDeadline;
+
+				if (visited.has(current)) {
+					continue;
+				}
+
+				visited.add(current);
+				branch.push(current);
+
+				const children: PlaybackDeadline[] = descendants.get(current.playable) ?? [];
+
+				for (const child of children) {
+					pending.push(child);
+				}
+			}
+
+			for (const current of branch.reverse()) {
+				ordered.push(current);
+			}
+		}
+
+		return ordered;
 	}
 }
