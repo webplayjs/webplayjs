@@ -4,11 +4,12 @@ import { EventEmitter } from "@/core/EventEmitter";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
 import { Timeline } from "@/core/Timeline";
+import { TimelineActionExecutor } from "@/core/TimelineActionExecutor";
 import { TimelinePoint } from "@/core/TimelinePoint";
 import { TimelineTraversal } from "@/core/TimelineTraversal";
-import { TimelineTriggerExecutor } from "@/core/TimelineTriggerExecutor";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
@@ -19,6 +20,7 @@ import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineRegistrationPosition } from "@/interfaces/TimelineRegistrationPosition";
@@ -28,6 +30,8 @@ import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
 import type { TimelineAction } from "@/types/TimelineAction";
 import type { TimelineCallback } from "@/types/TimelineCallback";
+import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
+import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 import {
@@ -156,34 +160,7 @@ export class Playable {
 	 * @param options - The scope of the pause operation.
 	 */
 	public pause(options: PlaybackScopeOptions = {}): void {
-		const all: boolean = options.all ?? false;
-
-		if (this.playbackIntent !== PlaybackState.Playing && !all) {
-			return;
-		}
-
-		if (all) {
-			this.pauseAllRequested = true;
-		}
-
-		const timestamp: number | undefined = this.activeVisitTimestamp ?? undefined;
-
-		const transitions: PlaybackTransition[] = [];
-
-		if (this.playbackIntent === PlaybackState.Playing) {
-			this.playbackIntent = PlaybackState.Paused;
-
-			if (this.pausePlayback(timestamp)) {
-				transitions.push({
-					playable: this,
-					event: "pause"
-				});
-			}
-		}
-
-		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, timestamp);
-
-		Playable.emitPlaybackTransitions(transitions);
+		this.pauseAt(options.all ?? false, this.activeVisitTimestamp ?? undefined);
 	}
 
 	/**
@@ -195,19 +172,7 @@ export class Playable {
 	 * @param options - The scope of the stop operation.
 	 */
 	public stop(options: PlaybackScopeOptions = {}): void {
-		const transitions: PlaybackTransition[] = [];
-
-		this.stopPlayback(transitions, options.all ?? false);
-
-		const executions: (() => void)[] = transitions.map((transition): (() => void) =>
-			transition.playable.createPointExecution(transition.playable.traversedPosition)
-		);
-
-		Playable.emitPlaybackTransitions(transitions);
-
-		for (const execute of executions) {
-			execute();
-		}
+		this.stopAt(options.all ?? false);
 	}
 
 	/**
@@ -243,26 +208,7 @@ export class Playable {
 	 * @throws {RangeError} If the provided time is not finite.
 	 */
 	public seekMillis(time: number): void {
-		const requestedTime: number = normalizeMillis(time);
-		const targetTime: number = Math.max(INITIAL_TIME, Math.min(requestedTime, this.playbackDurationTime));
-		const previousPosition: number = this.positionMillis;
-		const position: PlaybackPosition = this.seekPlayback(targetTime);
-
-		const executeDestination: (() => void) | null =
-			this.playbackState === PlaybackState.Playing || targetTime === INITIAL_TIME
-				? this.createPointExecution(position)
-				: null;
-
-		this.emitPlaybackEvent(
-			"seek",
-			toSeconds(position.position),
-			toSeconds(previousPosition),
-			requestedTime !== targetTime
-		);
-
-		executeDestination?.();
-
-		this.update();
+		this.seekAt(time);
 	}
 
 	/**
@@ -308,9 +254,9 @@ export class Playable {
 			if (
 				milliseconds === INITIAL_TIME &&
 				this.playbackState === PlaybackState.Stopped &&
-				!this.triggerExecutor.isExecuting
+				!this.actionExecutor.isExecuting
 			) {
-				this.triggerExecutor.execute(id, this);
+				this.actionExecutor.execute(id, this);
 			}
 		});
 
@@ -528,7 +474,7 @@ export class Playable {
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 	private readonly timeline: Timeline = new Timeline();
-	private readonly triggerExecutor: TimelineTriggerExecutor = new TimelineTriggerExecutor(this.timeline);
+	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(this.timeline);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
 	private readonly coordinator: PlaybackCoordinator;
@@ -562,6 +508,7 @@ export class Playable {
 	private haltAfterVisit: boolean = false;
 	private pendingInitialPosition: PlaybackPosition | null = null;
 	private activeVisitTimestamp: number | null = null;
+	private pendingInitialChildCommandsOnly: boolean = false;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 
@@ -575,11 +522,15 @@ export class Playable {
 	}
 
 	private get playbackPosition(): PlaybackPosition {
+		return this.getPlaybackPositionAt();
+	}
+
+	private getPlaybackPositionAt(timestamp?: number): PlaybackPosition {
 		if (this.activeVisit !== null) {
 			return this.activeVisit.position;
 		}
 
-		return this.resolvePositionAt(this.clock.currentTime);
+		return this.resolvePositionAt(Math.max(INITIAL_TIME, this.clock.getTimeAt(timestamp)));
 	}
 
 	private resolvePositionAt(elapsedTime: number): PlaybackPosition {
@@ -601,6 +552,7 @@ export class Playable {
 		this.activeVisitTimestamp = null;
 		this.pendingInitialPosition = null;
 		this.traversalGeneration = Symbol();
+		this.pendingInitialChildCommandsOnly = false;
 	}
 
 	private get hasInheritedForcedPause(): boolean {
@@ -621,7 +573,7 @@ export class Playable {
 		return getPlaybackElapsedTime(position, this.durationTime);
 	}
 
-	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions): void {
+	private startPlayback(mode: LoopMode, iterations: number, options: PlayOptions, timestamp?: number): void {
 		const playbackDuration: number = getPlaybackDuration(this.durationTime, iterations);
 		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
 		const startsFromStopped: boolean = this.playbackIntent === PlaybackState.Stopped;
@@ -630,7 +582,7 @@ export class Playable {
 		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
 
 		if (this.playbackIntent === PlaybackState.Playing && !configurationChanged) {
-			this.synchronizePlayback();
+			this.synchronizePlayback(timestamp);
 
 			return;
 		}
@@ -638,18 +590,18 @@ export class Playable {
 		let traversalStart: PlaybackPosition | null = null;
 
 		if (startsFromStopped || startsFromFinished) {
-			this.clock.reset();
+			this.clock.reset(timestamp);
 			this.positionSnapshot = null;
 
 			traversalStart = resolvePlaybackPosition(INITIAL_TIME, this.durationTime, iterations, mode);
 		} else if (configurationChanged) {
 			const elapsedTime: number = this.getElapsedTimeForPosition({
-				position: this.positionMillis,
+				position: this.getPlaybackPositionAt(timestamp).position,
 				iterationIndex: FIRST_ITERATION,
 				isReversed: mode === REVERSE_MODE
 			});
 
-			this.clock.seek(elapsedTime);
+			this.clock.seek(elapsedTime, timestamp);
 			this.positionSnapshot = null;
 
 			traversalStart = resolvePlaybackPosition(elapsedTime, this.durationTime, iterations, mode);
@@ -671,10 +623,13 @@ export class Playable {
 				(startsFromStopped && mode === REVERSE_MODE && this.durationTime > INITIAL_TIME)
 			) {
 				this.pendingInitialPosition = traversalStart;
+			} else if (startsFromStopped && this.childTracks.size > EMPTY_SIZE && !traversalStart.isReversed) {
+				this.pendingInitialPosition = traversalStart;
+				this.pendingInitialChildCommandsOnly = true;
 			}
 		}
 
-		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
+		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, timestamp);
 
 		Playable.emitPlaybackTransitions(transitions);
 
@@ -683,13 +638,15 @@ export class Playable {
 		Playable.updateStartedPlayables(transitions);
 
 		if (wasPlaying) {
-			this.update();
+			this.update(undefined, timestamp);
 		}
 	}
 
 	private finishPlayback(timestamp?: number): void {
 		const finalIterations: number =
-			this.iterations === Infinity ? this.playbackPosition.iterationIndex + ITERATION_INCREMENT : this.iterations;
+			this.iterations === Infinity
+				? this.getPlaybackPositionAt(timestamp).iterationIndex + ITERATION_INCREMENT
+				: this.iterations;
 
 		const finalTime: number = getPlaybackDuration(this.durationTime, finalIterations);
 
@@ -724,6 +681,72 @@ export class Playable {
 		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, timestamp);
 
 		Playable.emitPlaybackTransitions(transitions);
+	}
+
+	private pauseAt(all: boolean, timestamp?: number): void {
+		if (this.playbackIntent !== PlaybackState.Playing && !all) {
+			return;
+		}
+
+		if (all) {
+			this.pauseAllRequested = true;
+		}
+
+		const transitions: PlaybackTransition[] = [];
+
+		if (this.playbackIntent === PlaybackState.Playing) {
+			this.playbackIntent = PlaybackState.Paused;
+
+			if (this.pausePlayback(timestamp)) {
+				transitions.push({
+					playable: this,
+					event: "pause"
+				});
+			}
+		}
+
+		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, timestamp);
+
+		Playable.emitPlaybackTransitions(transitions);
+	}
+
+	private seekAt(time: number, timestamp?: number): void {
+		const requestedTime: number = normalizeMillis(time);
+		const targetTime: number = Math.max(INITIAL_TIME, Math.min(requestedTime, this.playbackDurationTime));
+		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
+		const position: PlaybackPosition = this.seekPlayback(targetTime, timestamp);
+
+		const executeDestination: (() => void) | null =
+			this.playbackState === PlaybackState.Playing || targetTime === INITIAL_TIME
+				? this.createPointExecution(position, timestamp)
+				: null;
+
+		this.emitPlaybackEvent(
+			"seek",
+			toSeconds(position.position),
+			toSeconds(previousPosition),
+			requestedTime !== targetTime
+		);
+
+		executeDestination?.();
+
+		this.update(undefined, timestamp);
+	}
+
+	private stopAt(all: boolean, timestamp?: number): void {
+		const transitions: PlaybackTransition[] = [];
+
+		this.stopPlayback(transitions, all, timestamp);
+
+		const executions: (() => void)[] = transitions.map((transition): (() => void) =>
+			transition.playable.createPointExecution(transition.playable.traversedPosition, transition.timestamp)
+		);
+
+		Playable.emitPlaybackTransitions(transitions);
+
+		for (const execute of executions) {
+			execute();
+		}
 	}
 
 	private applyDuration(duration: number, playbackDuration: number): void {
@@ -875,7 +898,7 @@ export class Playable {
 		}
 
 		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
-		const time: number = elapsedTime ?? this.clock.getTimeAt(sourceTimestamp);
+		const time: number = Math.max(INITIAL_TIME, elapsedTime ?? this.clock.getTimeAt(sourceTimestamp));
 
 		let completed: boolean = false;
 
@@ -897,13 +920,24 @@ export class Playable {
 		try {
 			if (this.pendingInitialPosition !== null) {
 				const initialPosition: PlaybackPosition = this.pendingInitialPosition;
+				const childCommandsOnly: boolean = this.pendingInitialChildCommandsOnly;
 
 				this.pendingInitialPosition = null;
+				this.pendingInitialChildCommandsOnly = false;
 
-				const visit: TimelineVisit = this.createTimelineVisit(initialPosition);
+				const initialVisit: TimelineVisit = this.createTimelineVisit(initialPosition);
+
+				const visit: TimelineVisit = childCommandsOnly
+					? {
+							...initialVisit,
+							entries: initialVisit.entries.filter(
+								(entry) => entry.action.type === TimelineActionType.Child
+							)
+						}
+					: initialVisit;
 
 				if (
-					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime) ||
+					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime, true) ||
 					this.haltAfterVisit
 				) {
 					return false;
@@ -919,7 +953,7 @@ export class Playable {
 					registrationLimit
 				)) {
 					if (
-						!this.executeTimelineVisit(visit, true, initialTimestamp + visit.elapsedTime) ||
+						!this.executeTimelineVisit(visit, true, initialTimestamp + visit.elapsedTime, true) ||
 						this.haltAfterVisit
 					) {
 						return false;
@@ -976,7 +1010,7 @@ export class Playable {
 		return true;
 	}
 
-	private seekPlayback(time: number): PlaybackPosition {
+	private seekPlayback(time: number, timestamp?: number): PlaybackPosition {
 		const position: PlaybackPosition = resolveSeekPosition(
 			time,
 			this.durationTime,
@@ -990,7 +1024,7 @@ export class Playable {
 		const elapsedTime: number =
 			!isPlaybackRequested && isInitial ? INITIAL_TIME : this.getElapsedTimeForPosition(position);
 
-		this.applyPlaybackPosition(position, elapsedTime);
+		this.applyPlaybackPosition(position, elapsedTime, timestamp);
 		this.resetTraversal(position);
 
 		if (!isPlaybackRequested) {
@@ -1001,8 +1035,8 @@ export class Playable {
 		return position;
 	}
 
-	private applyPlaybackPosition(position: PlaybackPosition, elapsedTime: number): void {
-		this.clock.seek(elapsedTime);
+	private applyPlaybackPosition(position: PlaybackPosition, elapsedTime: number, timestamp?: number): void {
+		this.clock.seek(elapsedTime, timestamp);
 		this.positionSnapshot = position;
 	}
 
@@ -1026,7 +1060,8 @@ export class Playable {
 
 					transitions.push({
 						playable: this,
-						event: "play"
+						event: "play",
+						timestamp
 					});
 				}
 			} else if (this.pausePlayback(timestamp)) {
@@ -1067,41 +1102,44 @@ export class Playable {
 	private static updateStartedPlayables(transitions: readonly PlaybackTransition[]): void {
 		for (const transition of transitions) {
 			if (transition.event === "play") {
-				transition.playable.update();
+				transition.playable.update(undefined, transition.timestamp);
 			}
 		}
 	}
 
-	private synchronizePlayback(): void {
+	private synchronizePlayback(timestamp?: number): void {
 		const transitions: PlaybackTransition[] = [];
 
-		this.reconcilePlayback(transitions, this.hasInheritedForcedPause);
+		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, timestamp);
 
 		Playable.emitPlaybackTransitions(transitions);
 		Playable.updateStartedPlayables(transitions);
 	}
 
-	private stopPlayback(transitions: PlaybackTransition[], all: boolean): void {
+	private stopPlayback(transitions: PlaybackTransition[], all: boolean, timestamp?: number): void {
 		if (all) {
 			this.pauseAllRequested = false;
 		}
 
 		if (this.playbackIntent !== PlaybackState.Stopped) {
-			this.pausePlayback();
+			this.pausePlayback(timestamp);
 
 			this.playbackIntent = PlaybackState.Stopped;
 
-			this.seekPlayback(INITIAL_TIME);
+			this.seekPlayback(INITIAL_TIME, timestamp);
 
 			transitions.push({
 				playable: this,
-				event: "stop"
+				event: "stop",
+				timestamp
 			});
 		}
 
 		for (const child of this.childPlayables) {
 			if (all || !child.independent) {
-				child.stopPlayback(transitions, all);
+				const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
+
+				child.stopPlayback(transitions, all, childTimestamp);
 			}
 		}
 	}
@@ -1198,7 +1236,8 @@ export class Playable {
 	private executeTimelineVisit(
 		visit: TimelineVisit,
 		checkEligibility: boolean = false,
-		timestamp: number = this.scheduler.currentTime
+		timestamp: number = this.scheduler.currentTime,
+		executeChildCommands: boolean = false
 	): boolean {
 		const generation: symbol = this.traversalGeneration;
 		const previousVisit: TimelineVisit | null = this.activeVisit;
@@ -1208,13 +1247,20 @@ export class Playable {
 		this.activeVisitTimestamp = timestamp;
 		this.traversedPosition = visit.position;
 
+		const executeChild: TimelineChildActionHandler | undefined =
+			executeChildCommands && !visit.position.isReversed
+				? (action): void => {
+						this.executeChildAction(action, timestamp);
+					}
+				: undefined;
+
 		try {
 			for (const entry of visit.entries) {
 				if (checkEligibility && !this.isTimelineEntryEligible(entry, visit.position)) {
 					continue;
 				}
 
-				this.triggerExecutor.execute(entry.id, this);
+				this.actionExecutor.execute(entry.id, this, executeChild);
 
 				if (generation !== this.traversalGeneration) {
 					return false;
@@ -1230,13 +1276,13 @@ export class Playable {
 		}
 	}
 
-	private createPointExecution(position: PlaybackPosition): () => void {
+	private createPointExecution(position: PlaybackPosition, timestamp?: number): () => void {
 		const generation: symbol = this.traversalGeneration;
 		const visit: TimelineVisit = this.createTimelineVisit(position);
 
 		return (): void => {
 			if (generation === this.traversalGeneration) {
-				this.executeTimelineVisit(visit);
+				this.executeTimelineVisit(visit, false, timestamp);
 			}
 		};
 	}
@@ -1393,5 +1439,63 @@ export class Playable {
 		}
 
 		return eligible;
+	}
+
+	private executeChildAction(action: TimelineChildAction, timestamp: number): void {
+		const child: Playable = action.child;
+		const command: TimelineChildCommand = action.command;
+		const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
+
+		switch (command.operation) {
+			case TimelineChildOperation.Play:
+				child.startPlayback(
+					NORMAL_MODE,
+					SINGLE_ITERATION,
+					{ independent: command.independent },
+					childTimestamp
+				);
+
+				return;
+
+			case TimelineChildOperation.Reverse:
+				child.startPlayback(
+					REVERSE_MODE,
+					SINGLE_ITERATION,
+					{ independent: command.independent },
+					childTimestamp
+				);
+
+				return;
+
+			case TimelineChildOperation.Loop:
+				child.startPlayback(
+					command.mode,
+					command.iterations,
+					{ independent: command.independent },
+					childTimestamp
+				);
+
+				return;
+
+			case TimelineChildOperation.Pause:
+				child.pauseAt(command.all, childTimestamp);
+
+				return;
+
+			case TimelineChildOperation.Stop:
+				child.stopAt(command.all, childTimestamp);
+
+				return;
+
+			case TimelineChildOperation.Seek:
+				child.seekAt(command.time, childTimestamp);
+
+				return;
+
+			case TimelineChildOperation.Finish:
+				child.finishPlayback(childTimestamp);
+
+				return;
+		}
 	}
 }

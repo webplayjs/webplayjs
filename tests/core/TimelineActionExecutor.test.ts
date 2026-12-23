@@ -2,7 +2,7 @@ import { describe, expect, it, type MockInstance, vi } from "vitest";
 
 import { Playable } from "@/core/Playable";
 import { Timeline } from "@/core/Timeline";
-import { TimelineTriggerExecutor } from "@/core/TimelineTriggerExecutor";
+import { TimelineActionExecutor } from "@/core/TimelineActionExecutor";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
@@ -14,11 +14,11 @@ const registerTrigger = (timeline: Timeline, callback: TimelineCallback, once: b
 		once
 	});
 
-describe("TimelineTriggerExecutor", (): void => {
+describe("TimelineActionExecutor", (): void => {
 	describe("constructor", (): void => {
 		it("starts without an active execution", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 
 			expect(executor.isExecuting).toBe(false);
 		});
@@ -27,7 +27,7 @@ describe("TimelineTriggerExecutor", (): void => {
 	describe("execute", (): void => {
 		it("provides the programmed time and owning playable", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 			const argumentsReceived: [number, Playable][] = [];
 
@@ -42,7 +42,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("ignores unknown identifiers", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			expect(() => executor.execute(1, playable)).not.toThrow();
@@ -51,7 +51,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("ignores temporal markers", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			const id: number = timeline.register(1500, {
@@ -64,7 +64,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("executes persistent triggers repeatedly", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -81,7 +81,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("executes one-shot triggers only once", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -104,7 +104,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("consumes one-shot registrations independently", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -126,7 +126,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("consumes one-shot triggers before invoking the callback", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -148,7 +148,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("ignores entries removed before execution", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -165,7 +165,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("executes new one-shot registrations after clearing the timeline", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -188,7 +188,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("reports an active synchronous execution", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let executing: boolean = false;
@@ -205,7 +205,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("does not wait for asynchronous callbacks", async (): Promise<void> => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 			const order: string[] = [];
 
@@ -234,7 +234,7 @@ describe("TimelineTriggerExecutor", (): void => {
 
 		it("prevents synchronous recursive execution of a persistent registration", (): void => {
 			const timeline: Timeline = new Timeline();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const playable: Playable = new Playable();
 
 			let count: number = 0;
@@ -258,7 +258,7 @@ describe("TimelineTriggerExecutor", (): void => {
 			const failure: Error = new Error("Callback failure");
 			const errors: [unknown, TimelineEntry][] = [];
 
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline, (error, entry): void => {
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, (error, entry): void => {
 				errors.push([error, entry]);
 			});
 
@@ -278,7 +278,7 @@ describe("TimelineTriggerExecutor", (): void => {
 			const failure: Error = new Error("Asynchronous failure");
 			const errors: unknown[] = [];
 
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline, (error): void => {
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, (error): void => {
 				errors.push(error);
 			});
 
@@ -294,7 +294,7 @@ describe("TimelineTriggerExecutor", (): void => {
 		it("does not retry a failed one-shot trigger", (): void => {
 			const timeline: Timeline = new Timeline();
 			const playable: Playable = new Playable();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline, (): void => {});
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, (): void => {});
 
 			let count: number = 0;
 
@@ -317,7 +317,7 @@ describe("TimelineTriggerExecutor", (): void => {
 			const timeline: Timeline = new Timeline();
 			const playable: Playable = new Playable();
 
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline, (): void => {
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, (): void => {
 				throw new Error("Handler failure");
 			});
 
@@ -333,7 +333,7 @@ describe("TimelineTriggerExecutor", (): void => {
 			const timeline: Timeline = new Timeline();
 			const playable: Playable = new Playable();
 
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline, (): Promise<void> =>
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, (): Promise<void> =>
 				Promise.reject(new Error("Handler failure"))
 			);
 
@@ -351,7 +351,7 @@ describe("TimelineTriggerExecutor", (): void => {
 		it("reports errors through the default error handler", (): void => {
 			const timeline: Timeline = new Timeline();
 			const playable: Playable = new Playable();
-			const executor: TimelineTriggerExecutor = new TimelineTriggerExecutor(timeline);
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
 			const failure: Error = new Error("Callback failure");
 
 			const errorSpy: MockInstance<typeof console.error> = vi
