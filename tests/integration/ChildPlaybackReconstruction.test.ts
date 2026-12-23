@@ -316,4 +316,229 @@ describe("Child playback reconstruction", (): void => {
 		expect(child.state).toBe(PlaybackState.Playing);
 		expect(child.currentTime).toBe(1);
 	});
+
+	it("starts independent playback when seeking into an independent segment", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).play(child);
+		parent.at(5).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.seek(8);
+
+		expect(parent.state).toBe(PlaybackState.Paused);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.isIndependent).toBe(true);
+		expect(child.currentTime).toBe(3);
+
+		advance(context, 2000);
+
+		expect(parent.currentTime).toBe(8);
+		expect(child.currentTime).toBe(5);
+
+		parent.seek(12);
+
+		expect(child.currentTime).toBe(5);
+		expect(child.state).toBe(PlaybackState.Playing);
+
+		child.pause();
+		parent.seek(14);
+
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(5);
+	});
+
+	it("preserves independent playback programmed at the initial position", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(0).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.seek(0);
+		advance(context, 3000);
+
+		expect(parent.state).toBe(PlaybackState.Stopped);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(3);
+
+		parent.seek(0);
+		parent.seek(10);
+
+		expect(child.currentTime).toBe(3);
+		expect(child.isIndependent).toBe(true);
+	});
+
+	it("reconstructs different instructions within independent playback", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).play(child, {
+			independent: true
+		});
+
+		parent.at(5).pause(child);
+		parent.at(6).seek(child, 4);
+
+		parent.at(8).play(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.play();
+		parent.seek(3);
+		advance(context, 1000);
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(1);
+
+		parent.seek(7);
+
+		expect(child.isIndependent).toBe(true);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(4);
+
+		parent.seek(9);
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(4);
+
+		advance(context, 1000);
+
+		expect(child.currentTime).toBe(5);
+	});
+
+	it("reconstructs playback when seeking between different independent segments", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).play(child, {
+			independent: true
+		});
+
+		parent.at(5).play(child);
+
+		parent.at(8).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.play();
+		parent.seek(3);
+		advance(context, 1000);
+
+		expect(child.currentTime).toBe(1);
+		expect(child.playbackDuration).toBe(10);
+
+		parent.seek(10);
+
+		expect(child.isIndependent).toBe(true);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(3);
+		expect(child.playbackDuration).toBe(Infinity);
+
+		parent.seek(3);
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(0);
+		expect(child.playbackDuration).toBe(10);
+	});
+
+	it("preserves independent playback after recompiling its child track", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.play();
+		advance(context, 6000);
+
+		expect(child.currentTime).toBe(4);
+
+		child.at(12);
+
+		parent.seek(10);
+
+		expect(child.duration).toBe(12);
+		expect(child.currentTime).toBe(4);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.isIndependent).toBe(true);
+	});
+
+	it("does not preserve instruction identity when moving a child to another parent", (): void => {
+		const context: ReconstructionContext = createContext();
+		const firstParent: Playable = createPlayable(context);
+		const secondParent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		firstParent.addChild(child);
+
+		child.at(10);
+
+		firstParent.at(2).play(child, {
+			independent: true
+		});
+
+		firstParent.at(20);
+
+		firstParent.play();
+		advance(context, 5000);
+
+		expect(child.currentTime).toBe(3);
+		expect(child.isIndependent).toBe(true);
+
+		firstParent.removeChild(child);
+		secondParent.addChild(child);
+
+		secondParent.at(2).play(child, {
+			independent: true
+		});
+
+		secondParent.at(20);
+
+		secondParent.seek(4);
+
+		expect(child.parent).toBe(secondParent);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.isIndependent).toBe(true);
+		expect(child.currentTime).toBe(0);
+	});
 });

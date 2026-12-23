@@ -10,6 +10,7 @@ import { TimelineTraversal } from "@/core/TimelineTraversal";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResolution";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
@@ -190,7 +191,8 @@ export class Playable {
 	 *
 	 * Numeric values are expressed in seconds.
 	 * Positions outside the playback duration are clamped.
-	 * Scheduled dependent child playback is reconstructed at the destination.
+	 * Scheduled child playback is reconstructed at the destination.
+	 * Independent playback is preserved when the destination belongs to the same instruction.
 	 *
 	 * @param time - The target timeline position.
 	 */
@@ -202,7 +204,8 @@ export class Playable {
 	 * Moves playback to the specified timeline position in milliseconds.
 	 *
 	 * Positions outside the playback duration are clamped.
-	 * Scheduled dependent child playback is reconstructed without executing historical triggers.
+	 * Scheduled child playback is reconstructed at the destination.
+	 * Independent playback is preserved when the destination belongs to the same instruction.
 	 * Triggers at the destination are executed during active playback
 	 * or when seeking to the initial position.
 	 *
@@ -442,6 +445,7 @@ export class Playable {
 
 		this.childPlayables.delete(child);
 		child.parentPlayable = null;
+		child.parentInstructionId = null;
 
 		this.timeline.removeChildActions(child);
 
@@ -515,6 +519,7 @@ export class Playable {
 	private positionSnapshot: PlaybackPosition | null = null;
 
 	private parentPlayable: Playable | null = null;
+	private parentInstructionId: number | null = null;
 	private readonly childPlayables: Set<Playable> = new Set<Playable>();
 	private pauseAllRequested: boolean = false;
 	private notificationGeneration: symbol = Symbol();
@@ -714,15 +719,21 @@ export class Playable {
 
 	private reconstructChildTracks(position: number, timestamp: number, notifications: (() => void)[]): void {
 		for (const [child, track] of this.childTracks) {
-			const state: ChildPlaybackState = track.resolve(position);
+			const resolution: ChildPlaybackResolution = track.resolveAt(position);
 
-			if (state.independent) {
+			if (
+				resolution.state.independent &&
+				child.independent &&
+				child.parentInstructionId === resolution.instructionId
+			) {
 				continue;
 			}
 
 			const childTimestamp: number = child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
 
-			child.reconstructPlaybackState(state, childTimestamp, notifications);
+			child.parentInstructionId = resolution.instructionId;
+
+			child.reconstructPlaybackState(resolution.state, childTimestamp, notifications);
 		}
 	}
 
@@ -1235,6 +1246,7 @@ export class Playable {
 		this.timeline.clear();
 		this.childTracks.clear();
 		this.childTrackEndTime = INITIAL_TIME;
+		this.parentInstructionId = null;
 
 		this.playbackIntent = PlaybackState.Stopped;
 		this.playbackState = PlaybackState.Stopped;
@@ -1258,6 +1270,7 @@ export class Playable {
 
 		for (const child of this.childPlayables) {
 			child.parentPlayable = null;
+			child.parentInstructionId = null;
 
 			if (cascade) {
 				child.clearBranch(true, transitions);
@@ -1327,8 +1340,8 @@ export class Playable {
 
 		const executeChild: TimelineChildActionHandler | undefined =
 			executeChildCommands && !visit.position.isReversed
-				? (action): void => {
-						this.executeChildAction(action, timestamp);
+				? (action, id): void => {
+						this.executeChildAction(action, id, timestamp);
 					}
 				: undefined;
 
@@ -1519,10 +1532,12 @@ export class Playable {
 		return eligible;
 	}
 
-	private executeChildAction(action: TimelineChildAction, timestamp: number): void {
+	private executeChildAction(action: TimelineChildAction, id: number, timestamp: number): void {
 		const child: Playable = action.child;
 		const command: TimelineChildCommand = action.command;
 		const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
+
+		child.parentInstructionId = id;
 
 		switch (command.operation) {
 			case TimelineChildOperation.Play:
