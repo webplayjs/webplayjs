@@ -1,4 +1,5 @@
 import type { ChildPlaybackCheckpoint } from "@/interfaces/ChildPlaybackCheckpoint";
+import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResolution";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import {
@@ -41,6 +42,7 @@ export class ChildPlaybackTrack {
 
 			this.checkpoints.push({
 				time,
+				instructionId: entry.id,
 				state
 			});
 		}
@@ -68,6 +70,18 @@ export class ChildPlaybackTrack {
 	 * @returns The calculated child playback state.
 	 */
 	public resolve(time: number): ChildPlaybackState {
+		return this.resolveAt(time).state;
+	}
+
+	/**
+	 * Resolves the programmed child state and its latest applicable instruction.
+	 *
+	 * Instructions at the requested position are included in the resolution.
+	 *
+	 * @param time - The parent timeline position in milliseconds.
+	 * @returns The calculated playback state and corresponding instruction identifier.
+	 */
+	public resolveAt(time: number): ChildPlaybackResolution {
 		let start: number = INITIAL_INDEX;
 		let end: number = this.checkpoints.length;
 
@@ -85,10 +99,16 @@ export class ChildPlaybackTrack {
 		const checkpoint: ChildPlaybackCheckpoint | undefined = this.checkpoints[start - INDEX_INCREMENT];
 
 		if (checkpoint === undefined) {
-			return createChildPlaybackState();
+			return {
+				state: createChildPlaybackState(),
+				instructionId: null
+			};
 		}
 
-		return advanceChildPlayback(checkpoint.state, this.duration, time - checkpoint.time);
+		return {
+			state: advanceChildPlayback(checkpoint.state, this.duration, time - checkpoint.time),
+			instructionId: checkpoint.instructionId
+		};
 	}
 
 	private readonly checkpoints: ChildPlaybackCheckpoint[] = [];

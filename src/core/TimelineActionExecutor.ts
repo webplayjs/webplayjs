@@ -46,7 +46,7 @@ export class TimelineActionExecutor {
 	 *
 	 * @param id - The identifier of the timeline entry.
 	 * @param playable - The playable that owns the executed action.
-	 * @param executeChild - The optional handler for child playback instructions.
+	 * @param executeChild - The optional handler receiving the child instruction and its registration identifier.
 	 */
 	public execute(id: number, playable: Playable, executeChild?: TimelineChildActionHandler): void {
 		const entry: TimelineEntry | undefined = this.timeline.getEntry(id);
@@ -76,7 +76,7 @@ export class TimelineActionExecutor {
 			const result: void | Promise<void> =
 				action.type === TimelineActionType.Trigger
 					? action.callback(toSeconds(entry.time), playable)
-					: executeChild?.(action);
+					: executeChild?.(action, id);
 
 			if (result !== undefined) {
 				void Promise.resolve(result).catch((error: unknown): void => {

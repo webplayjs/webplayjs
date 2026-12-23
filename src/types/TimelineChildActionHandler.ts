@@ -1,8 +1,9 @@
 import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 
 /**
- * Executes a programmed playback instruction targeting a child playable.
+ * Executes a registered child playback instruction.
  *
- * @param action - The child playback action to execute.
+ * @param action - The child playback instruction.
+ * @param id - The identifier of the registered timeline entry.
  */
-export type TimelineChildActionHandler = (action: TimelineChildAction) => void;
+export type TimelineChildActionHandler = (action: TimelineChildAction, id: number) => void;
