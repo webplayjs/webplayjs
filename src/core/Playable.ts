@@ -10,6 +10,7 @@ import { TimelineTraversal } from "@/core/TimelineTraversal";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
@@ -189,6 +190,7 @@ export class Playable {
 	 *
 	 * Numeric values are expressed in seconds.
 	 * Positions outside the playback duration are clamped.
+	 * Scheduled dependent child playback is reconstructed at the destination.
 	 *
 	 * @param time - The target timeline position.
 	 */
@@ -200,7 +202,7 @@ export class Playable {
 	 * Moves playback to the specified timeline position in milliseconds.
 	 *
 	 * Positions outside the playback duration are clamped.
-	 *
+	 * Scheduled dependent child playback is reconstructed without executing historical triggers.
 	 * Triggers at the destination are executed during active playback
 	 * or when seeking to the initial position.
 	 *
@@ -710,25 +712,105 @@ export class Playable {
 		Playable.emitPlaybackTransitions(transitions);
 	}
 
+	private reconstructChildTracks(position: number, timestamp: number, notifications: (() => void)[]): void {
+		for (const [child, track] of this.childTracks) {
+			const state: ChildPlaybackState = track.resolve(position);
+
+			if (state.independent) {
+				continue;
+			}
+
+			const childTimestamp: number = child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
+
+			child.reconstructPlaybackState(state, childTimestamp, notifications);
+		}
+	}
+
+	private reconstructPlaybackState(
+		state: ChildPlaybackState,
+		timestamp: number,
+		notifications: (() => void)[]
+	): void {
+		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
+
+		this.clock.pause(timestamp);
+		this.cancelUpdate();
+
+		this.playbackMode = state.mode;
+		this.iterations = state.iterations;
+		this.independent = state.independent;
+		this.playbackDurationTime = getPlaybackDuration(this.durationTime, state.iterations);
+
+		this.playbackIntent = state.state;
+		this.playbackState = state.state;
+
+		this.applyPlaybackPosition(state.position, state.elapsedTime, timestamp);
+		this.resetTraversal(state.position);
+
+		if (state.state === PlaybackState.Playing) {
+			if (this.canAdvancePlayback(this.hasInheritedForcedPause)) {
+				this.pauseAllRequested = false;
+				this.clock.start(timestamp);
+			} else {
+				this.playbackState = PlaybackState.Paused;
+			}
+		}
+
+		notifications.push(
+			this.createPlaybackNotification(
+				"seek",
+				toSeconds(state.position.position),
+				toSeconds(previousPosition),
+				false
+			)
+		);
+
+		if (this.notifiedPlaybackDurationTime !== this.playbackDurationTime) {
+			notifications.push(this.createDurationChangeNotification());
+		}
+
+		this.reconstructChildTracks(state.position.position, timestamp, notifications);
+		this.refreshDeadline();
+	}
+
 	private seekAt(time: number, timestamp?: number): void {
 		const requestedTime: number = normalizeMillis(time);
 		const targetTime: number = Math.max(INITIAL_TIME, Math.min(requestedTime, this.playbackDurationTime));
-		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
-		const position: PlaybackPosition = this.seekPlayback(targetTime, timestamp);
+		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
+		const previousPosition: number = this.getPlaybackPositionAt(sourceTimestamp).position;
+		const position: PlaybackPosition = this.seekPlayback(targetTime, sourceTimestamp);
 
 		const executeDestination: (() => void) | null =
 			this.playbackState === PlaybackState.Playing || targetTime === INITIAL_TIME
-				? this.createPointExecution(position, timestamp)
+				? this.createPointExecution(position, sourceTimestamp)
 				: null;
 
-		this.emitPlaybackEvent(
-			"seek",
-			toSeconds(position.position),
-			toSeconds(previousPosition),
-			requestedTime !== targetTime
-		);
+		const notifications: (() => void)[] = [
+			this.createPlaybackNotification(
+				"seek",
+				toSeconds(position.position),
+				toSeconds(previousPosition),
+				requestedTime !== targetTime
+			)
+		];
+
+		const transitions: PlaybackTransition[] = [];
+
+		if (this.childTracks.size > EMPTY_SIZE) {
+			this.reconstructChildTracks(position.position, sourceTimestamp, notifications);
+
+			this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, sourceTimestamp);
+
+			for (const transition of transitions) {
+				notifications.push(transition.playable.createPlaybackNotification(transition.event));
+			}
+		}
+
+		Playable.dispatchPlaybackNotifications(notifications);
 
 		executeDestination?.();
+
+		Playable.updateStartedPlayables(transitions);
 
 		this.update(undefined, timestamp);
 	}
@@ -1219,10 +1301,6 @@ export class Playable {
 				this.events.emit(event, ...args);
 			}
 		};
-	}
-
-	private emitPlaybackEvent<K extends EventName<PlayableEvents>>(event: K, ...args: PlayableEvents[K]): void {
-		Playable.dispatchPlaybackNotifications([this.createPlaybackNotification(event, ...args)]);
 	}
 
 	private createTimelineVisit(position: PlaybackPosition): TimelineVisit {
