@@ -1,8 +1,10 @@
 import type { Playable } from "@/core/Playable";
 import type { Timeline } from "@/core/Timeline";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineTrigger } from "@/interfaces/TimelineTrigger";
+import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
 import type { TimelineErrorHandler } from "@/types/TimelineErrorHandler";
 import { toSeconds } from "@/utils/timeConversion";
 
@@ -13,16 +15,16 @@ const defaultErrorHandler: TimelineErrorHandler = (error, entry): void => {
 };
 
 /**
- * Executes timeline triggers while preserving their registration semantics.
+ * Executes registered timeline actions while preserving their registration semantics.
  *
  * Asynchronous callbacks are executed without blocking subsequent actions.
  */
-export class TimelineTriggerExecutor {
+export class TimelineActionExecutor {
 	/**
-	 * Creates a trigger executor for a timeline.
+	 * Creates an action executor for a timeline.
 	 *
-	 * @param timeline - The timeline containing the registered triggers.
-	 * @param onError - The handler for callback execution errors.
+	 * @param timeline - The timeline containing the registered actions.
+	 * @param onError - The handler for action execution errors.
 	 */
 	public constructor(
 		private readonly timeline: Timeline,
@@ -30,34 +32,36 @@ export class TimelineTriggerExecutor {
 	) {}
 
 	/**
-	 * Indicates whether a synchronous trigger execution is in progress.
+	 * Indicates whether a synchronous action execution is in progress.
 	 */
 	public get isExecuting(): boolean {
 		return this.executionDepth > INITIAL_EXECUTION_DEPTH;
 	}
 
 	/**
-	 * Executes a registered trigger.
+	 * Executes a registered timeline action.
 	 *
 	 * Removed entries, markers and previously executed one-shot triggers are ignored.
+	 * Child actions are executed only when a child action handler is provided.
 	 *
 	 * @param id - The identifier of the timeline entry.
-	 * @param playable - The playable that owns the executed trigger.
+	 * @param playable - The playable that owns the executed action.
+	 * @param executeChild - The optional handler for child playback instructions.
 	 */
-	public execute(id: number, playable: Playable): void {
+	public execute(id: number, playable: Playable, executeChild?: TimelineChildActionHandler): void {
 		const entry: TimelineEntry | undefined = this.timeline.getEntry(id);
 
-		if (entry === undefined || entry.action.type !== TimelineActionType.Trigger) {
+		if (entry === undefined || entry.action.type === TimelineActionType.Marker) {
 			return;
 		}
 
-		const trigger: TimelineTrigger = entry.action;
+		const action: TimelineTrigger | TimelineChildAction = entry.action;
 
-		if (this.activeTriggers.has(entry)) {
+		if (this.activeEntries.has(entry)) {
 			return;
 		}
 
-		if (trigger.once) {
+		if (action.type === TimelineActionType.Trigger && action.once) {
 			if (this.consumedTriggers.has(entry)) {
 				return;
 			}
@@ -65,11 +69,14 @@ export class TimelineTriggerExecutor {
 			this.consumedTriggers.add(entry);
 		}
 
-		this.activeTriggers.add(entry);
+		this.activeEntries.add(entry);
 		this.executionDepth++;
 
 		try {
-			const result: void | Promise<void> = trigger.callback(toSeconds(entry.time), playable);
+			const result: void | Promise<void> =
+				action.type === TimelineActionType.Trigger
+					? action.callback(toSeconds(entry.time), playable)
+					: executeChild?.(action);
 
 			if (result !== undefined) {
 				void Promise.resolve(result).catch((error: unknown): void => {
@@ -79,13 +86,13 @@ export class TimelineTriggerExecutor {
 		} catch (error) {
 			this.reportError(error, entry);
 		} finally {
-			this.activeTriggers.delete(entry);
+			this.activeEntries.delete(entry);
 			this.executionDepth--;
 		}
 	}
 
 	private readonly consumedTriggers: WeakSet<TimelineEntry> = new WeakSet();
-	private readonly activeTriggers: WeakSet<TimelineEntry> = new WeakSet();
+	private readonly activeEntries: WeakSet<TimelineEntry> = new WeakSet();
 	private executionDepth: number = INITIAL_EXECUTION_DEPTH;
 
 	private reportError(error: unknown, entry: TimelineEntry): void {
