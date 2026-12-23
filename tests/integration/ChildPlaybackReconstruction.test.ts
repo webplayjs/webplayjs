@@ -541,4 +541,196 @@ describe("Child playback reconstruction", (): void => {
 		expect(child.isIndependent).toBe(true);
 		expect(child.currentTime).toBe(0);
 	});
+
+	it("reconstructs scheduled children when explicitly finishing playback", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const events: string[] = [];
+
+		parent.addChild(child);
+
+		child.at(2, (): void => {
+			events.push("childTrigger");
+		});
+
+		child.at(10);
+
+		parent.at(2).play(child);
+		parent.at(5).pause(child);
+
+		parent.at(20, (): void => {
+			events.push("parentTrigger");
+		});
+
+		parent.on("finish", (): void => {
+			events.push("finish");
+		});
+
+		child.on("seek", (): void => {
+			events.push("childSeek");
+		});
+
+		parent.finish();
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(parent.currentTime).toBe(20);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(3);
+		expect(events).toEqual(["finish", "childSeek"]);
+		expect(context.scheduler.size).toBe(0);
+	});
+
+	it("preserves actual child playback on natural completion", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		let finishCount: number = 0;
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).play(child);
+		parent.at(15);
+
+		parent.on("finish", (): void => {
+			finishCount++;
+		});
+
+		parent.play();
+		advance(context, 4000);
+
+		child.pause();
+
+		expect(child.currentTime).toBe(2);
+
+		advance(context, 11000);
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(2);
+		expect(finishCount).toBe(1);
+
+		parent.finish();
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(child.state).toBe(PlaybackState.Finished);
+		expect(child.currentTime).toBe(10);
+		expect(finishCount).toBe(1);
+	});
+
+	it("preserves active independent playback when explicitly finishing the parent", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(0).loop(child, {
+			independent: true
+		});
+
+		parent.at(5);
+
+		parent.play();
+		advance(context, 2000);
+
+		parent.finish();
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(parent.currentTime).toBe(5);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(2);
+		expect(child.isIndependent).toBe(true);
+
+		advance(context, 1000);
+
+		expect(child.currentTime).toBe(3);
+	});
+
+	it("reconstructs dependent infinite playback at the parent's terminal position", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(4);
+
+		parent.at(1).loop(child);
+		parent.at(10);
+
+		parent.finish();
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(parent.currentTime).toBe(10);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(1);
+		expect(child.playbackDuration).toBe(Infinity);
+		expect(child.isIndependent).toBe(false);
+		expect(context.scheduler.size).toBe(0);
+	});
+
+	it("reconstructs nested playback through a scheduled finish instruction", (): void => {
+		const context: ReconstructionContext = createContext();
+		const root: Playable = createPlayable(context);
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		let triggerCount: number = 0;
+
+		root.addChild(parent);
+		parent.addChild(child);
+
+		child.at(5, (): void => {
+			triggerCount++;
+		});
+
+		parent.at(2).play(child);
+		parent.at(10);
+
+		root.at(0).play(parent);
+		root.at(6).finish(parent);
+		root.at(20);
+
+		root.play();
+		advance(context, 8000);
+
+		expect(root.state).toBe(PlaybackState.Playing);
+		expect(root.currentTime).toBe(8);
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(parent.currentTime).toBe(10);
+		expect(child.state).toBe(PlaybackState.Finished);
+		expect(child.currentTime).toBe(5);
+		expect(triggerCount).toBe(0);
+	});
+
+	it("starts independent playback programmed at the terminal position", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(2).loop(child, {
+			independent: true
+		});
+
+		parent.at(5);
+
+		parent.finish();
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(0);
+		expect(child.isIndependent).toBe(true);
+
+		advance(context, 3000);
+
+		expect(child.currentTime).toBe(3);
+	});
 });

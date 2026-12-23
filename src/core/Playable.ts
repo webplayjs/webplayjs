@@ -181,6 +181,9 @@ export class Playable {
 	 * Completes playback immediately at its terminal timeline position.
 	 *
 	 * Infinite playback completes at the end of its current iteration.
+	 * Scheduled child playback is reconstructed at the terminal position.
+	 * Independent playback belonging to the same instruction is preserved.
+	 * Timeline triggers are not executed during completion.
 	 */
 	public finish(): void {
 		this.finishPlayback();
@@ -649,15 +652,22 @@ export class Playable {
 		}
 	}
 
-	private finishPlayback(timestamp?: number): void {
+	private finishPlayback(timestamp?: number, reconstructChildren: boolean = true): void {
+		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
+
 		const finalIterations: number =
 			this.iterations === Infinity
-				? this.getPlaybackPositionAt(timestamp).iterationIndex + ITERATION_INCREMENT
+				? this.getPlaybackPositionAt(sourceTimestamp).iterationIndex + ITERATION_INCREMENT
 				: this.iterations;
 
 		const finalTime: number = getPlaybackDuration(this.durationTime, finalIterations);
 
-		if (this.playbackState === PlaybackState.Finished && this.clock.currentTime === finalTime) {
+		const alreadyFinished: boolean =
+			this.playbackState === PlaybackState.Finished && this.clock.currentTime === finalTime;
+
+		const shouldReconstruct: boolean = reconstructChildren && this.childTracks.size > EMPTY_SIZE;
+
+		if (alreadyFinished && !shouldReconstruct) {
 			return;
 		}
 
@@ -668,26 +678,37 @@ export class Playable {
 			this.playbackMode
 		);
 
-		this.clock.pause(timestamp);
+		const notifications: (() => void)[] = [];
 
-		this.applyPlaybackPosition(finalPosition, finalTime);
-		this.resetTraversal(finalPosition);
+		if (!alreadyFinished) {
+			this.clock.pause(sourceTimestamp);
 
-		this.cancelUpdate();
+			this.applyPlaybackPosition(finalPosition, finalTime, sourceTimestamp);
+			this.resetTraversal(finalPosition);
 
-		this.playbackIntent = PlaybackState.Finished;
-		this.playbackState = PlaybackState.Finished;
+			this.cancelUpdate();
 
-		const transitions: PlaybackTransition[] = [
-			{
-				playable: this,
-				event: "finish"
-			}
-		];
+			this.playbackIntent = PlaybackState.Finished;
+			this.playbackState = PlaybackState.Finished;
 
-		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, timestamp);
+			notifications.push(this.createPlaybackNotification("finish"));
+		}
 
-		Playable.emitPlaybackTransitions(transitions);
+		if (shouldReconstruct) {
+			this.reconstructChildTracks(finalPosition.position, sourceTimestamp, notifications);
+		}
+
+		const transitions: PlaybackTransition[] = [];
+
+		this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, sourceTimestamp);
+
+		for (const transition of transitions) {
+			notifications.push(transition.playable.createPlaybackNotification(transition.event));
+		}
+
+		Playable.dispatchPlaybackNotifications(notifications);
+
+		Playable.updateStartedPlayables(transitions);
 	}
 
 	private pauseAt(all: boolean, timestamp?: number): void {
@@ -1063,7 +1084,7 @@ export class Playable {
 		}
 
 		if (elapsedTime >= this.playbackDurationTime) {
-			this.finishPlayback(initialTimestamp + this.playbackDurationTime);
+			this.finishPlayback(initialTimestamp + this.playbackDurationTime, false);
 		}
 
 		return true;
