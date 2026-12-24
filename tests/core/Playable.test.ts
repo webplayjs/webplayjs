@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { Playable } from "@/core/Playable";
+import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
+import { Timeline } from "@/core/Timeline";
+import type { TimelinePoint } from "@/core/TimelinePoint";
 import { PlaybackState } from "@/enums/PlaybackState";
+import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
+import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 
@@ -23,10 +31,11 @@ const createContext = (duration: TimeValue = 5): PlayableTestContext => {
 	});
 
 	const playable: Playable = new Playable({
-		duration,
 		scheduler,
 		timeSource: environment.timeSource
 	});
+
+	playable.at(duration);
 
 	return {
 		playable,
@@ -41,6 +50,39 @@ const advance = (environment: FakeSchedulerEnvironment, milliseconds: number): v
 	environment.flushMicrotasks();
 };
 
+const createPlaybackContext = (): PlayableTestContext => {
+	const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+
+	const scheduler: Scheduler = new Scheduler({
+		environment,
+		timeSource: environment.timeSource
+	});
+
+	const playable: Playable = new Playable({
+		scheduler,
+		timeSource: environment.timeSource
+	});
+
+	return {
+		playable,
+		scheduler,
+		environment
+	};
+};
+
+const getTimeline = (playable: Playable): Timeline => {
+	const timeline: unknown = Reflect.get(playable, "timeline");
+
+	if (!(timeline instanceof Timeline)) {
+		throw new TypeError("Playable timeline is not available.");
+	}
+
+	return timeline;
+};
+
+const callbackA: TimelineCallback = (): void => {};
+const callbackB: TimelineCallback = (): void => {};
+
 describe("Playable", (): void => {
 	describe("constructor", (): void => {
 		it("starts stopped with an initial position of zero", (): void => {
@@ -51,17 +93,6 @@ describe("Playable", (): void => {
 			expect(playable.duration).toBe(0);
 			expect(playable.playbackDuration).toBe(0);
 			expect(playable.isIndependent).toBe(false);
-		});
-
-		it("accepts a custom duration", (): void => {
-			const { playable }: PlayableTestContext = createContext("1m 30s");
-
-			expect(playable.duration).toBe(90);
-			expect(playable.playbackDuration).toBe(90);
-		});
-
-		it("rejects negative durations", (): void => {
-			expect(() => createContext(-1)).toThrow(RangeError);
 		});
 	});
 
@@ -200,10 +231,11 @@ describe("Playable", (): void => {
 			const { playable, scheduler, environment }: PlayableTestContext = createContext();
 
 			const other: Playable = new Playable({
-				duration: 5,
 				scheduler,
 				timeSource: environment.timeSource
 			});
+
+			other.at(5);
 
 			playable.play();
 			other.play();
@@ -267,7 +299,7 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			playable.finish();
-			playable.duration = 10;
+			playable.at(10);
 			playable.finish();
 
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -279,7 +311,7 @@ describe("Playable", (): void => {
 		it("updates the duration without starting playback", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
-			playable.duration = "10s";
+			playable.at("10s");
 
 			expect(playable.duration).toBe(10);
 			expect(playable.playbackDuration).toBe(10);
@@ -292,7 +324,7 @@ describe("Playable", (): void => {
 			playable.play();
 			advance(environment, 2000);
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.duration).toBe(10);
@@ -300,13 +332,19 @@ describe("Playable", (): void => {
 			expect(scheduler.size).toBe(1);
 		});
 
-		it("finishes when a reduced duration is below the current position", (): void => {
+		it("finishes on the next evaluation when the duration falls below the current position", (): void => {
 			const { playable, environment }: PlayableTestContext = createContext();
 
 			playable.play();
 			advance(environment, 3000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
+
+			expect(playable.currentTime).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Playing);
+
+			advance(environment, 0);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -319,7 +357,8 @@ describe("Playable", (): void => {
 			advance(environment, 3000);
 			playable.pause();
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Paused);
@@ -329,7 +368,7 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			playable.finish();
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(5);
 			expect(playable.duration).toBe(10);
@@ -345,9 +384,9 @@ describe("Playable", (): void => {
 				durations.push([duration, playbackDuration]);
 			});
 
-			playable.duration = 10;
-			playable.duration = "10s";
-			playable.duration = 15;
+			playable.at(10);
+			playable.at("10s");
+			playable.at(15);
 
 			expect(durations).toEqual([
 				[10, 10],
@@ -359,10 +398,501 @@ describe("Playable", (): void => {
 			const { playable }: PlayableTestContext = createContext();
 
 			expect(() => {
-				playable.duration = -1;
+				playable.at(-1);
 			}).toThrow(RangeError);
 
 			expect(playable.duration).toBe(5);
+		});
+
+		it("accepts a custom duration", (): void => {
+			const { playable }: PlayableTestContext = createContext("1m 30s");
+
+			expect(playable.duration).toBe(90);
+			expect(playable.playbackDuration).toBe(90);
+		});
+
+		it("rejects negative durations", (): void => {
+			expect(() => createContext(-1)).toThrow(RangeError);
+		});
+
+		it("rejects timeline registrations that exceed the supported playback duration", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			playable.loop({ iterations: 2 });
+			playable.pause();
+
+			expect(() => playable.atMillis(Number.MAX_VALUE)).toThrow(RangeError);
+
+			playable.at(6);
+
+			expect(playable.duration).toBe(6);
+			expect(playable.playbackDuration).toBe(12);
+		});
+
+		it("derives the duration from the greatest registered temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+			playable.at(2);
+			playable.atMillis(12500);
+
+			expect(playable.duration).toBe(12.5);
+			expect(playable.playbackDuration).toBe(12.5);
+		});
+
+		it("includes callback positions in the calculated duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5, callbackA);
+			playable.at(10).once(callbackB);
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("updates the duration after clearing the greatest temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(10, callbackA);
+
+			playable.clearAt(10);
+
+			expect(playable.duration).toBe(5);
+			expect(playable.playbackDuration).toBe(5);
+		});
+
+		it("preserves the duration when clearing markers alongside triggers", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(5, callbackA);
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("emits durationChange without reporting intermediate marker replacements", (): void => {
+			const playable: Playable = new Playable();
+			const durations: [number, number][] = [];
+
+			playable.on("durationChange", (duration, playbackDuration): void => {
+				durations.push([duration, playbackDuration]);
+			});
+
+			playable.at(5).call(callbackA).once(callbackB);
+			playable.at(2);
+			playable.clearAt(5);
+
+			expect(durations).toEqual([
+				[5, 5],
+				[2, 2]
+			]);
+		});
+
+		it("resets the calculated duration when clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+
+			playable.clear();
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+		});
+
+		it("returns zero duration when the last temporal position is removed", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+
+			playable.clearAt(10);
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+		});
+
+		it("includes the remaining playback duration of scheduled children", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child);
+
+			expect(parent.duration).toBe(7);
+			expect(parent.playbackDuration).toBe(7);
+		});
+
+		it("does not include children without scheduled playback instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(10);
+			parent.at(2);
+
+			expect(parent.duration).toBe(2);
+		});
+
+		it("truncates the duration at scheduled pause operations", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child);
+			parent.at(4).pause(child);
+
+			expect(parent.duration).toBe(4);
+		});
+
+		it("includes the remaining playback duration after resuming a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child);
+			parent.at(4).pause(child);
+			parent.at(6).play(child);
+
+			expect(parent.duration).toBe(9);
+		});
+
+		it("includes finite child loop iterations", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).loop(child, { iterations: 3 });
+
+			expect(parent.duration).toBe(17);
+		});
+
+		it("does not extend the parent duration for infinite dependent loops", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).loop(child);
+			parent.at(10);
+
+			expect(parent.duration).toBe(10);
+		});
+
+		it("does not extend the parent duration for independent playback", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child, { independent: true });
+
+			expect(parent.duration).toBe(2);
+		});
+
+		it("uses the greatest contribution among scheduled children", (): void => {
+			const parent: Playable = new Playable();
+			const firstChild: Playable = new Playable();
+			const secondChild: Playable = new Playable();
+
+			parent.addChild(firstChild);
+			parent.addChild(secondChild);
+
+			firstChild.at(10);
+			secondChild.at(4);
+
+			parent.at(2).play(firstChild);
+			parent.at(3).play(secondChild);
+
+			expect(parent.duration).toBe(12);
+
+			parent.at(5).pause(firstChild);
+
+			expect(parent.duration).toBe(7);
+		});
+
+		it("preserves explicit timeline markers beyond child playback", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child);
+			parent.at(20);
+
+			expect(parent.duration).toBe(20);
+		});
+
+		it("updates the parent duration when a child duration increases", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+			parent.at(2).play(child);
+
+			child.at(10);
+
+			expect(parent.duration).toBe(12);
+		});
+
+		it("updates the parent duration when a child duration decreases", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+			child.at(10);
+			parent.at(2).play(child);
+
+			child.clearAt(10);
+
+			expect(parent.duration).toBe(7);
+		});
+
+		it("propagates duration changes through multiple ancestors", (): void => {
+			const root: Playable = new Playable();
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			child.at(5);
+			parent.at(2).play(child);
+			root.at(3).play(parent);
+
+			expect(root.duration).toBe(10);
+
+			child.at(10);
+
+			expect(parent.duration).toBe(12);
+			expect(root.duration).toBe(15);
+		});
+
+		it("updates ancestor durations before dispatching duration change notifications", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const durations: number[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			child.on("durationChange", (): void => {
+				durations.push(parent.duration);
+			});
+
+			child.at(5);
+
+			expect(durations).toEqual([7]);
+		});
+
+		it("does not notify ancestors when their effective duration is unchanged", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const durations: number[] = [];
+
+			parent.addChild(child);
+			child.at(5);
+			parent.at(2).play(child);
+			parent.at(4).pause(child);
+
+			parent.on("durationChange", (duration): void => {
+				durations.push(duration);
+			});
+
+			child.at(10);
+
+			expect(parent.duration).toBe(4);
+			expect(durations).toEqual([]);
+		});
+
+		it("extends the duration when a scheduled pause is removed", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child);
+			parent.at(4).pause(child);
+
+			parent.clearAt(4);
+
+			expect(parent.duration).toBe(7);
+		});
+
+		it("removes the contribution when all child instructions are removed", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+
+			parent.at(2).play(child).pause(child);
+
+			parent.clearAt(2);
+
+			expect(parent.duration).toBe(0);
+		});
+
+		it("preserves other tracks when removing a child", (): void => {
+			const parent: Playable = new Playable();
+			const firstChild: Playable = new Playable();
+			const secondChild: Playable = new Playable();
+
+			parent.addChild(firstChild);
+			parent.addChild(secondChild);
+
+			firstChild.at(10);
+			secondChild.at(5);
+
+			parent.at(2).play(firstChild);
+			parent.at(2).play(secondChild);
+
+			parent.removeChild(firstChild);
+
+			expect(parent.duration).toBe(7);
+			expect(firstChild.duration).toBe(10);
+		});
+
+		it("updates the parent duration when clearing a scheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+			parent.at(2).play(child);
+
+			child.clear();
+
+			expect(child.parent).toBe(parent);
+			expect(child.duration).toBe(0);
+			expect(parent.duration).toBe(2);
+		});
+
+		it("recalculates child contributions after clearing and reusing a parent", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(5);
+			parent.at(2).play(child);
+
+			parent.clear({ cascade: false });
+
+			expect(parent.duration).toBe(0);
+
+			parent.addChild(child);
+			parent.at(3).play(child);
+
+			expect(parent.duration).toBe(8);
+		});
+
+		it("updates the playback duration of a looping parent", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const scheduler: Scheduler = new Scheduler({
+				environment,
+				timeSource: environment.timeSource
+			});
+			const parent: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			parent.addChild(child);
+			child.at(5);
+			parent.at(2).play(child);
+			parent.loop({ iterations: 3 });
+
+			child.at(10);
+
+			expect(parent.duration).toBe(12);
+			expect(parent.playbackDuration).toBe(36);
+		});
+
+		it("rejects child instructions producing an overflowing parent duration", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.atMillis(Number.MAX_VALUE);
+
+			const point: TimelinePoint = parent.atMillis(Number.MAX_VALUE);
+
+			expect(() => point.play(child)).toThrow(RangeError);
+			expect(parent.duration).toBe(Number.MAX_VALUE / 1000);
+
+			parent.removeChild(child);
+
+			expect(parent.duration).toBe(Number.MAX_VALUE / 1000);
+		});
+
+		it("preserves existing durations when a child modification would overflow an ancestor", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.at(1);
+			parent.atMillis(Number.MAX_VALUE).play(child);
+
+			expect(() => child.atMillis(Number.MAX_VALUE)).toThrow(RangeError);
+			expect(child.duration).toBe(1);
+			expect(parent.duration).toBe(Number.MAX_VALUE / 1000);
+		});
+
+		it("rejects removal of a pause when the resulting duration would overflow", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			child.atMillis(Number.MAX_VALUE);
+
+			parent.atMillis(Number.MAX_VALUE).pause(child);
+			parent.atMillis(Number.MAX_VALUE / 2).play(child);
+
+			expect(() => parent.clearAtMillis(Number.MAX_VALUE)).toThrow(RangeError);
+			expect(parent.duration).toBe(Number.MAX_VALUE / 1000);
+		});
+
+		it("preserves the parent duration when removing an unscheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const scheduledChild: Playable = new Playable();
+			const unscheduledChild: Playable = new Playable();
+			const durations: number[] = [];
+
+			parent.addChild(scheduledChild);
+			parent.addChild(unscheduledChild);
+
+			scheduledChild.at(5);
+			unscheduledChild.at(20);
+			parent.at(2).play(scheduledChild);
+
+			parent.on("durationChange", (duration): void => {
+				durations.push(duration);
+			});
+
+			parent.removeChild(unscheduledChild);
+
+			expect(parent.duration).toBe(7);
+			expect(unscheduledChild.parent).toBeNull();
+			expect(unscheduledChild.duration).toBe(20);
+			expect(durations).toEqual([]);
 		});
 	});
 
@@ -607,7 +1137,7 @@ describe("Playable", (): void => {
 			playable.reverse();
 			advance(environment, 1000);
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(4);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -623,7 +1153,8 @@ describe("Playable", (): void => {
 			playable.reverse();
 			advance(environment, 1000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -635,7 +1166,7 @@ describe("Playable", (): void => {
 			playable.reverse();
 			playable.finish();
 
-			playable.duration = 10;
+			playable.at(10);
 
 			expect(playable.currentTime).toBe(0);
 			expect(playable.state).toBe(PlaybackState.Finished);
@@ -650,7 +1181,596 @@ describe("Playable", (): void => {
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(scheduler.size).toBe(0);
 		});
+
+		it("reverses scheduled child playback without changing its configuration", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+
+			expect(child.currentTime).toBe(8);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.playbackDuration).toBe(8);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.currentTime).toBe(5);
+			expect(child.playbackDuration).toBe(8);
+		});
+
+		it("executes scheduled child triggers in backward traversal order", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+			const order: string[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			child.at(6, (): void => {
+				order.push("six");
+			});
+
+			child.at(4, (): void => {
+				order.push("four:first");
+			});
+
+			child.at(4, (): void => {
+				order.push("four:second");
+			});
+
+			parent.reverse();
+			advance(context.environment, 5000);
+
+			expect(order).toEqual(["six", "four:first", "four:second"]);
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("traverses a scheduled reverse child in ascending timeline order", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).reverse(child);
+
+			parent.reverse();
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.currentTime).toBe(3);
+			expect(child.playbackDuration).toBe(8);
+		});
+
+		it("traverses scheduled child iterations backwards", (): void => {
+			const context: PlayableTestContext = createContext(9);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 3);
+
+			let visits: number = 0;
+
+			parent.addChild(child);
+			parent.at(0).loop(child, {
+				iterations: 3
+			});
+
+			child.at(1, (): void => {
+				visits++;
+			});
+
+			parent.reverse();
+			advance(context.environment, 7000);
+
+			expect(parent.currentTime).toBe(2);
+			expect(child.currentTime).toBe(2);
+			expect(child.playbackDuration).toBe(9);
+			expect(visits).toBe(2);
+		});
+
+		it("preserves forward progression for independent scheduled children", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(0).loop(child, {
+				independent: true
+			});
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			expect(parent.currentTime).toBe(8);
+			expect(child.currentTime).toBe(2);
+			expect(child.isIndependent).toBe(true);
+		});
+
+		it("restores local forward progression when playing a backward child directly", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			expect(child.currentTime).toBe(6);
+
+			child.play();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(7);
+			expect(parent.currentTime).toBe(7);
+		});
+
+		it("reconstructs scheduled children when changing playback direction", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.play();
+			advance(context.environment, 5000);
+
+			expect(child.currentTime).toBe(3);
+
+			parent.reverse();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(2);
+
+			parent.play();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("preserves inherited backward progression when resuming reverse playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			parent.pause();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(6);
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			parent.reverse();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("preserves backward child progression after seeking", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(5);
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("restores local progression when removing a backward child", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			parent.removeChild(child);
+			advance(context.environment, 1000);
+
+			expect(child.parent).toBeNull();
+			expect(child.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("reaches the initial accumulated position during backward child playback", (): void => {
+			const context: PlayableTestContext = createContext(5);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(0).play(child);
+
+			parent.reverse();
+			advance(context.environment, 6000);
+
+			expect(parent.state).toBe(PlaybackState.Finished);
+			expect(parent.currentTime).toBe(0);
+			expect(child.currentTime).toBe(0);
+		});
+
+		it("respects registration positions during backward child playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+			const visits: number[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			child.at(7, (): void => {
+				visits.push(7);
+			});
+
+			child.at(6, (): void => {
+				visits.push(6);
+			});
+
+			child.at(5, (): void => {
+				visits.push(5);
+			});
+
+			advance(context.environment, 2000);
+
+			expect(visits).toEqual([5]);
+			expect(child.currentTime).toBe(4);
+		});
+
+		it("reconstructs scheduled child playback when crossing reverse boundaries", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(5);
+
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(4);
+
+			advance(context.environment, 4000);
+
+			expect(parent.currentTime).toBe(2);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+		});
+
+		it("reconstructs pause seek play and stop instructions during reverse playback", (): void => {
+			const context: PlayableTestContext = createContext(15);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+			parent.at(8).seek(child, 6);
+			parent.at(10).play(child);
+			parent.at(12).stop(child);
+
+			parent.reverse();
+			advance(context.environment, 3000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(8);
+
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(7);
+
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(6);
+
+			advance(context.environment, 2000);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 3000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(2);
+
+			advance(context.environment, 2000);
+
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+		});
+
+		it("reconstructs multiple children sharing a reverse playback boundary", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const first: Playable = createChild(context, 5);
+			const second: Playable = createChild(context, 3);
+
+			parent.addChild(first);
+			parent.addChild(second);
+
+			parent.at(2).play(first);
+			parent.at(4).play(second);
+
+			parent.reverse();
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(first.state).toBe(PlaybackState.Playing);
+			expect(second.state).toBe(PlaybackState.Playing);
+
+			expect(first.currentTime).toBe(5);
+			expect(second.currentTime).toBe(3);
+		});
+
+		it("reconstructs reverse playback boundaries in nested scheduled children", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const middle: Playable = createChild(context, 10);
+			const child: Playable = createChild(context, 3);
+
+			parent.addChild(middle);
+			middle.addChild(child);
+
+			middle.at(2).play(child);
+			parent.at(0).play(middle);
+
+			parent.reverse();
+			advance(context.environment, 5000);
+
+			expect(middle.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(middle.currentTime).toBe(4);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("reconstructs child playback before executing triggers at reverse boundaries", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+			const states: PlaybackState[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(7, (): void => {
+				states.push(child.state);
+			});
+
+			parent.reverse();
+			advance(context.environment, 3000);
+
+			expect(states).toEqual([PlaybackState.Playing]);
+			expect(child.currentTime).toBe(5);
+		});
+
+		it("updates reverse playback boundaries when scheduled instructions change", (): void => {
+			const context: PlayableTestContext = createContext(12);
+			const parent: Playable = context.playable;
+			const first: Playable = createChild(context, 5);
+			const second: Playable = createChild(context, 4);
+
+			parent.addChild(first);
+			parent.addChild(second);
+			parent.at(2).play(first);
+
+			parent.reverse();
+			advance(context.environment, 1000);
+
+			parent.at(4).play(second);
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(8);
+			expect(second.state).toBe(PlaybackState.Playing);
+			expect(second.currentTime).toBe(4);
+		});
+
+		it("invalidates reverse boundary traversal after a reentrant seek", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+			const visits: number[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(7, (): void => {
+				visits.push(7);
+			});
+
+			parent.reverse();
+
+			child.once("seek", (): void => {
+				parent.seek(9);
+			});
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(9);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(visits).toEqual([]);
+		});
+
+		it("reconstructs reverse boundaries using the child scheduler time source", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+
+			const scheduler: Scheduler = new Scheduler({
+				environment,
+				timeSource: environment.timeSource
+			});
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			child.at(5);
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+
+			advance(environment, 2000);
+			advance(context.environment, 3000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(5);
+
+			advance(environment, 1000);
+
+			expect(child.currentTime).toBe(4);
+		});
+
+		it("preserves child playback when visiting positions without reverse boundaries", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+			const states: PlaybackState[] = [];
+			const positions: number[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(6, (): void => {
+				states.push(child.state);
+				positions.push(child.currentTime);
+			});
+
+			parent.at(1, (): void => {
+				states.push(child.state);
+				positions.push(child.currentTime);
+			});
+
+			parent.reverse();
+			advance(context.environment, 9000);
+
+			expect(states).toEqual([PlaybackState.Playing, PlaybackState.Stopped]);
+
+			expect(positions).toEqual([4, 0]);
+		});
+
+		it("resumes locally playing descendants when reconstructing a reverse boundary", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+			const grandchild: Playable = createChild(context, 20);
+
+			let playCount: number = 0;
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.at(2).play(child);
+
+			grandchild.on("play", (): void => {
+				playCount++;
+			});
+
+			parent.reverse();
+			grandchild.play();
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(grandchild.state).toBe(PlaybackState.Paused);
+			expect(playCount).toBe(0);
+
+			advance(context.environment, 3000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(grandchild.state).toBe(PlaybackState.Playing);
+			expect(playCount).toBe(1);
+
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(4);
+			expect(grandchild.currentTime).toBe(1);
+		});
+
+		it("halts initial reverse traversal when a callback pauses playback", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const scheduler: Scheduler = new Scheduler({
+				environment,
+				timeSource: environment.timeSource
+			});
+			const playable: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			playable.at(5, (): void => {
+				playable.pause();
+			});
+
+			playable.reverse();
+
+			expect(playable.state).toBe(PlaybackState.Paused);
+			expect(playable.currentTime).toBe(5);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("invalidates initial reverse traversal when a callback seeks", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const scheduler: Scheduler = new Scheduler({
+				environment,
+				timeSource: environment.timeSource
+			});
+			const playable: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			playable.at(5, (): void => {
+				playable.seek(2);
+			});
+
+			playable.reverse();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(2);
+		});
 	});
+
 	describe("loop", (): void => {
 		it("repeats indefinitely by default", (): void => {
 			const { playable, scheduler, environment }: PlayableTestContext = createContext();
@@ -662,7 +1782,7 @@ describe("Playable", (): void => {
 			expect(playable.duration).toBe(5);
 			expect(playable.playbackDuration).toBe(Infinity);
 			expect(playable.state).toBe(PlaybackState.Playing);
-			expect(scheduler.size).toBe(1);
+			expect(scheduler.size).toBe(0);
 		});
 
 		it("completes a finite loop at its final position", (): void => {
@@ -759,7 +1879,7 @@ describe("Playable", (): void => {
 			playable.loop();
 
 			expect(playable.currentTime).toBe(2);
-			expect(scheduler.size).toBe(1);
+			expect(scheduler.size).toBe(0);
 		});
 
 		it("switches from infinite looping to normal playback", (): void => {
@@ -910,7 +2030,7 @@ describe("Playable", (): void => {
 			playable.loop({ iterations: 3 });
 			advance(environment, 12000);
 
-			playable.duration = 7;
+			playable.at(7);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.playbackDuration).toBe(21);
@@ -929,7 +2049,7 @@ describe("Playable", (): void => {
 			advance(environment, 7000);
 			playable.pause();
 
-			playable.duration = 6;
+			playable.at(6);
 
 			expect(playable.currentTime).toBe(2);
 			expect(playable.playbackDuration).toBe(18);
@@ -947,7 +2067,8 @@ describe("Playable", (): void => {
 			playable.loop();
 			advance(environment, 4000);
 
-			playable.duration = 2;
+			playable.at(2);
+			playable.clearAt(5);
 
 			expect(playable.currentTime).toBe(0);
 			expect(playable.state).toBe(PlaybackState.Playing);
@@ -984,12 +2105,248 @@ describe("Playable", (): void => {
 			});
 
 			playable.once("play", (): void => {
-				playable.duration = 10;
+				playable.at(10);
 			});
 
 			playable.loop({ iterations: 3 });
 
 			expect(durations).toEqual([[10, 30]]);
+		});
+
+		it("reconstructs scheduled children when entering a new iteration without initial actions", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.loop({ iterations: 3 });
+			advance(context.environment, 7000);
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(0);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+
+			advance(context.environment, 3000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(1);
+		});
+
+		it("preserves action ordering when restarting scheduled child playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			const states: PlaybackState[] = [];
+
+			parent.addChild(child);
+
+			parent.at(0, (): void => {
+				states.push(child.state);
+			});
+
+			parent.at(0).play(child);
+
+			parent.at(0, (): void => {
+				states.push(child.state);
+			});
+
+			states.length = 0;
+
+			parent.loop({ iterations: 2 });
+			advance(context.environment, 10000);
+
+			expect(states).toEqual([PlaybackState.Stopped, PlaybackState.Playing]);
+
+			expect(child.currentTime).toBe(0);
+		});
+
+		it("reconstructs scheduled children at the beginning of reverse iterations", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.loop({
+				iterations: 2,
+				mode: "reverse"
+			});
+
+			advance(context.environment, 10000);
+
+			expect(parent.currentTime).toBe(10);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+
+			advance(context.environment, 4000);
+
+			expect(parent.currentTime).toBe(6);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(4);
+		});
+
+		it("changes dependent child playback direction across ping-pong iterations", (): void => {
+			const context: PlayableTestContext = createContext(9);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 4);
+
+			parent.addChild(child);
+			parent.at(2).loop(child);
+
+			parent.loop({
+				iterations: 3,
+				mode: "pingPong"
+			});
+
+			advance(context.environment, 9000);
+
+			expect(parent.currentTime).toBe(9);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(8);
+			expect(child.currentTime).toBe(2);
+
+			advance(context.environment, 6000);
+
+			expect(parent.currentTime).toBe(2);
+			expect(child.state).toBe(PlaybackState.Stopped);
+
+			advance(context.environment, 5000);
+
+			expect(parent.currentTime).toBe(3);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(1);
+		});
+
+		it("preserves independent playback belonging to the initial instruction across iterations", (): void => {
+			const context: PlayableTestContext = createContext(5);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 7);
+
+			parent.addChild(child);
+			parent.at(0).loop(child, { independent: true });
+
+			parent.loop({ iterations: 3 });
+			advance(context.environment, 5000);
+
+			expect(parent.currentTime).toBe(0);
+			expect(child.isIndependent).toBe(true);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(5);
+
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(6);
+		});
+
+		it("reconstructs nested children when traversing previous iterations", (): void => {
+			const context: PlayableTestContext = createContext(20);
+			const root: Playable = context.playable;
+			const parent: Playable = createChild(context, 5);
+			const child: Playable = createChild(context, 2);
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			parent.at(1).play(child);
+			root.at(2).loop(parent, { iterations: 3 });
+
+			root.reverse();
+			advance(context.environment, 7000);
+
+			expect(parent.currentTime).toBe(1);
+			expect(child.state).toBe(PlaybackState.Stopped);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("invalidates iteration visits when child reconstruction triggers a seek", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			let executions: number = 0;
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(0, (): void => {
+				executions++;
+			});
+
+			executions = 0;
+
+			parent.loop({ iterations: 2 });
+
+			child.once("seek", (): void => {
+				parent.seek(8);
+			});
+
+			advance(context.environment, 10000);
+
+			expect(parent.currentTime).toBe(8);
+			expect(parent.state).toBe(PlaybackState.Playing);
+			expect(executions).toBe(0);
+		});
+
+		it("resumes locally playing descendants when reconstructing an iteration boundary", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+			const grandchild: Playable = createChild(context, 20);
+
+			let playCount: number = 0;
+
+			parent.addChild(child);
+			child.addChild(grandchild);
+
+			parent.at(2).play(child);
+
+			grandchild.on("play", (): void => {
+				playCount++;
+			});
+
+			parent.loop({
+				iterations: 2,
+				mode: "reverse"
+			});
+
+			advance(context.environment, 8000);
+
+			expect(child.state).toBe(PlaybackState.Stopped);
+
+			grandchild.play();
+
+			expect(grandchild.state).toBe(PlaybackState.Paused);
+			expect(playCount).toBe(0);
+
+			advance(context.environment, 2000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(8);
+			expect(grandchild.state).toBe(PlaybackState.Playing);
+			expect(playCount).toBe(1);
+
+			advance(context.environment, 1000);
+
+			expect(grandchild.currentTime).toBe(1);
+			expect(playCount).toBe(1);
 		});
 	});
 
@@ -1108,6 +2465,228 @@ describe("Playable", (): void => {
 
 			expect(() => playable.seek("invalid")).toThrow();
 			expect(playable.currentTime).toBe(2);
+		});
+
+		it("restores preceding child playback when leaving an exact reverse seek boundary", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.seek(5);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("resumes finished children when leaving a natural completion boundary in reverse", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			let executions: number = 0;
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(7, (): void => {
+				executions++;
+			});
+
+			parent.reverse();
+			parent.seek(7);
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+			expect(executions).toBe(1);
+
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(4);
+			expect(executions).toBe(1);
+		});
+
+		it("preserves an exact reverse seek boundary while playback is paused", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.pause();
+			parent.seek(5);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			parent.reverse();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("restores preceding playback at nested reverse seek boundaries", (): void => {
+			const context: PlayableTestContext = createContext(20);
+			const root: Playable = context.playable;
+			const parent: Playable = createChild(context, 10);
+			const child: Playable = createChild(context, 10);
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			root.at(2).play(parent);
+
+			root.reverse();
+			root.seek(7);
+
+			expect(parent.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("enters the preceding iteration after an exact backward seek", (): void => {
+			const context: PlayableTestContext = createContext(20);
+			const root: Playable = context.playable;
+			const parent: Playable = createChild(context, 5);
+			const child: Playable = createChild(context, 2);
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			parent.at(1).play(child);
+			root.at(2).loop(parent, { iterations: 3 });
+
+			root.reverse();
+			root.seek(12);
+
+			expect(parent.currentTime).toBe(0);
+			expect(child.state).toBe(PlaybackState.Stopped);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("discards pending reverse boundaries when seeking to another position", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.seek(5);
+			parent.seek(8);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("invalidates a pending reverse boundary when reconstruction triggers a seek", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(7);
+
+			child.once("seek", (): void => {
+				parent.seek(8);
+			});
+
+			advance(context.environment, 1000);
+
+			expect(parent.state).toBe(PlaybackState.Playing);
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+		});
+
+		it("halts a pending reverse boundary when reconstruction pauses playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(7);
+
+			child.once("seek", (): void => {
+				parent.pause();
+			});
+
+			advance(context.environment, 1000);
+
+			expect(parent.state).toBe(PlaybackState.Paused);
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(5);
+		});
+
+		it("does not schedule a reverse boundary before the first child instruction", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(1);
+
+			advance(context.environment, 500);
+
+			expect(parent.currentTime).toBe(0.5);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+
+			advance(context.environment, 500);
+
+			expect(parent.state).toBe(PlaybackState.Finished);
+			expect(child.state).toBe(PlaybackState.Stopped);
 		});
 	});
 
@@ -1492,12 +3071,16 @@ describe("Playable", (): void => {
 		});
 	});
 
-	const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable =>
-		new Playable({
-			duration,
+	const createChild = (context: PlayableTestContext, duration: TimeValue = 5): Playable => {
+		const child: Playable = new Playable({
 			scheduler: context.scheduler,
 			timeSource: context.environment.timeSource
 		});
+
+		child.at(duration);
+
+		return child;
+	};
 
 	describe("hierarchical playback", (): void => {
 		it("does not start children without a local playback request", (): void => {
@@ -1538,7 +3121,8 @@ describe("Playable", (): void => {
 			expect(child.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(1);
 			expect(events).toEqual(["play"]);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("suspends and resumes dependent playback", (): void => {
@@ -1566,7 +3150,8 @@ describe("Playable", (): void => {
 
 			expect(child.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(2);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("preserves an explicit pause during an inherited pause", (): void => {
@@ -1639,7 +3224,8 @@ describe("Playable", (): void => {
 			expect(grandchild.state).toBe(PlaybackState.Playing);
 			expect(child.currentTime).toBe(1);
 			expect(grandchild.currentTime).toBe(1);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("reconciles playback when independence changes", (): void => {
@@ -1720,7 +3306,8 @@ describe("Playable", (): void => {
 			expect(dependent.currentTime).toBe(0);
 			expect(independent.state).toBe(PlaybackState.Playing);
 			expect(grandchild.state).toBe(PlaybackState.Playing);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 			expect(events).toEqual(["stop"]);
 		});
 
@@ -1879,7 +3466,8 @@ describe("Playable", (): void => {
 
 				expect(child.state).toBe(PlaybackState.Playing);
 				expect(grandchild.state).toBe(PlaybackState.Playing);
-				expect(context.scheduler.size).toBe(3);
+				expect(context.scheduler.size).toBe(1);
+				expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(3);
 			});
 
 			it("propagates forced pauses through stopped descendants", (): void => {
@@ -2128,7 +3716,7 @@ describe("Playable", (): void => {
 			});
 
 			playable.clear();
-			playable.duration = 5;
+			playable.at(5);
 			playable.play();
 
 			expect(events).toEqual([]);
@@ -2247,7 +3835,8 @@ describe("Playable", (): void => {
 			expect(child.currentTime).toBe(1);
 			expect(grandchild.currentTime).toBe(1);
 			expect(child.duration).toBe(5);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("releases inherited restrictions from preserved children", (): void => {
@@ -2286,7 +3875,7 @@ describe("Playable", (): void => {
 			parent.pause({ all: true });
 			child.clear();
 
-			child.duration = 5;
+			child.at(5);
 			child.play({ independent: true });
 
 			expect(child.parent).toBe(parent);
@@ -2324,7 +3913,7 @@ describe("Playable", (): void => {
 				events.push("play");
 			});
 
-			playable.duration = 5;
+			playable.at(5);
 			playable.play();
 
 			advance(context.environment, 1000);
@@ -2350,6 +3939,45 @@ describe("Playable", (): void => {
 			expect(playable.children).toEqual([]);
 			expect(playable.parent).toBeNull();
 			expect(context.scheduler.size).toBe(0);
+		});
+
+		it("clears the timeline", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5, callbackA);
+			playable.at(10);
+
+			playable.clear();
+
+			expect(getTimeline(playable).size).toBe(0);
+		});
+
+		it("recursively clears child timelines by default", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(5);
+			child.at(10, callbackA);
+
+			parent.clear();
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(getTimeline(child).size).toBe(0);
+		});
+
+		it("preserves child timelines when cascade is disabled", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(5);
+			child.at(10, callbackA);
+
+			parent.clear({ cascade: false });
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(getTimeline(child).size).toBe(1);
 		});
 	});
 
@@ -2421,7 +4049,7 @@ describe("Playable", (): void => {
 				events.push("parent:play");
 
 				child.seek(2);
-				child.duration = 7;
+				child.at(7);
 			});
 
 			child.on("play", (): void => {
@@ -2517,7 +4145,7 @@ describe("Playable", (): void => {
 
 			parent.on("play", (): void => {
 				child.clear();
-				child.duration = 5;
+				child.at(5);
 
 				child.on("play", (): void => {
 					events.push("new");
@@ -2531,7 +4159,8 @@ describe("Playable", (): void => {
 
 			expect(events).toEqual(["new"]);
 			expect(child.state).toBe(PlaybackState.Playing);
-			expect(context.scheduler.size).toBe(2);
+			expect(context.scheduler.size).toBe(1);
+			expect(PlaybackCoordinator.forScheduler(context.scheduler).size).toBe(2);
 		});
 
 		it("preserves notification ordering across independent roots", (): void => {
@@ -2560,6 +4189,1360 @@ describe("Playable", (): void => {
 			parent.play();
 
 			expect(events).toEqual(["parent:play", "child:play", "unrelated:play"]);
+		});
+	});
+
+	describe("at", (): void => {
+		it("registers a temporal marker using seconds", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(2);
+
+			expect(getTimeline(playable).getEntriesAt(2000)).toMatchObject([
+				{
+					time: 2000,
+					action: { type: TimelineActionType.Marker }
+				}
+			]);
+		});
+
+		it("supports textual temporal positions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at("1m 30s");
+
+			expect(getTimeline(playable).duration).toBe(90000);
+		});
+
+		it("registers a callback without retaining a marker", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5, callbackA);
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
+				{
+					action: {
+						type: TimelineActionType.Trigger,
+						callback: callbackA,
+						once: false
+					}
+				}
+			]);
+		});
+
+		it("rejects negative temporal positions", (): void => {
+			const playable: Playable = new Playable();
+
+			expect(() => playable.at(-1)).toThrow(RangeError);
+			expect(getTimeline(playable).size).toBe(0);
+		});
+
+		it("rejects invalid textual temporal positions", (): void => {
+			const playable: Playable = new Playable();
+
+			expect(() => playable.at("invalid")).toThrow(RangeError);
+		});
+
+		it("rejects invalid callbacks without registering a marker", (): void => {
+			const playable: Playable = new Playable();
+
+			expect(() => playable.at(5, null as unknown as TimelineCallback)).toThrow(TypeError);
+			expect(getTimeline(playable).size).toBe(0);
+		});
+	});
+
+	describe("atMillis", (): void => {
+		it("registers a temporal position in milliseconds", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.atMillis(1500.5);
+
+			expect(getTimeline(playable).duration).toBe(1500.5);
+		});
+
+		it("registers callbacks at millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.atMillis(1500, callbackA);
+
+			expect(getTimeline(playable).getEntriesAt(1500)).toMatchObject([
+				{
+					action: {
+						type: TimelineActionType.Trigger,
+						callback: callbackA,
+						once: false
+					}
+				}
+			]);
+		});
+
+		it("rejects non-finite temporal positions", (): void => {
+			const playable: Playable = new Playable();
+
+			expect(() => playable.atMillis(Infinity)).toThrow(RangeError);
+		});
+	});
+
+	describe("clearAt", (): void => {
+		it("removes all actions at a temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(5, callbackA);
+			playable.at(10, callbackB);
+
+			playable.clearAt(5);
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toEqual([]);
+			expect(getTimeline(playable).size).toBe(1);
+		});
+
+		it("removes only markers when requested", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+			playable.at(5, callbackA);
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
+				{ action: { type: TimelineActionType.Trigger } }
+			]);
+		});
+	});
+
+	describe("clearAtMillis", (): void => {
+		it("removes actions at millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.atMillis(1500, callbackA);
+
+			playable.clearAtMillis(1500);
+
+			expect(getTimeline(playable).size).toBe(0);
+		});
+
+		it("supports removing only markers at millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.atMillis(1500);
+			playable.atMillis(1500, callbackA);
+
+			playable.clearAtMillis(1500, { markersOnly: true });
+
+			expect(getTimeline(playable).size).toBe(1);
+			expect(getTimeline(playable).getEntriesAt(1500)).toMatchObject([{ action: { callback: callbackA } }]);
+		});
+
+		it("preserves subsequent markers when reusing a cleared temporal reference", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.atMillis(1500);
+
+			playable.clearAtMillis(1500);
+			playable.atMillis(1500);
+			point.call(callbackA);
+
+			expect(getTimeline(playable).getEntriesAt(1500)).toMatchObject([
+				{ action: { type: TimelineActionType.Marker } },
+				{ action: { type: TimelineActionType.Trigger, callback: callbackA } }
+			]);
+		});
+	});
+
+	describe("initial triggers", (): void => {
+		it("executes triggers registered at the initial position immediately", (): void => {
+			const playable: Playable = new Playable();
+			const positions: number[] = [];
+
+			playable.at(0, (time): void => {
+				positions.push(time);
+			});
+
+			expect(positions).toEqual([0]);
+		});
+
+		it("executes initial triggers registered through temporal references", (): void => {
+			const playable: Playable = new Playable();
+			const order: string[] = [];
+
+			playable
+				.at(0)
+				.call((): void => {
+					order.push("first");
+				})
+				.once((): void => {
+					order.push("second");
+				});
+
+			expect(order).toEqual(["first", "second"]);
+		});
+
+		it("does not immediately execute triggers registered at future positions", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			playable.at(5, (): void => {
+				count++;
+			});
+
+			expect(count).toBe(0);
+		});
+
+		it("does not immediately execute initial triggers outside the initial state", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			playable.at(10);
+			playable.seek(5);
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			expect(count).toBe(0);
+		});
+
+		it("defers new initial triggers registered during an active trigger execution", (): void => {
+			const playable: Playable = new Playable();
+			const order: string[] = [];
+
+			playable.at(0, (): void => {
+				order.push("first");
+
+				playable.at(0, (): void => {
+					order.push("second");
+				});
+			});
+
+			expect(order).toEqual(["first"]);
+			expect(getTimeline(playable).size).toBe(2);
+		});
+
+		it("allows new initial one-shot registrations after clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			let count: number = 0;
+
+			const callback: TimelineCallback = (): void => {
+				count++;
+			};
+
+			playable.at(0).once(callback);
+			playable.clear();
+			playable.at(0).once(callback);
+
+			expect(count).toBe(2);
+		});
+	});
+
+	describe("playback traversal", (): void => {
+		it("executes crossed triggers in chronological order", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(3, callback);
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3500);
+
+			expect(positions).toEqual([1, 2, 3]);
+			expect(playable.currentTime).toBe(3.5);
+		});
+
+		it("preserves FIFO ordering at the same temporal position", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("first");
+				})
+				.once((): void => {
+					order.push("second");
+				})
+				.call((): void => {
+					order.push("third");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3000);
+
+			expect(order).toEqual(["first", "second", "third"]);
+		});
+
+		it("exposes the exact programmed position during trigger execution", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			playable.at(2, (): void => {
+				positions.push(playable.currentTime);
+			});
+
+			playable.at(3, (): void => {
+				positions.push(playable.currentTime);
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(positions).toEqual([2, 3]);
+			expect(playable.currentTime).toBe(4);
+		});
+
+		it("does not replay initial triggers when starting normal playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(count).toBe(1);
+		});
+
+		it("executes terminal triggers before natural completion", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(5, (): void => {
+				order.push("trigger");
+			});
+
+			playable.on("finish", (): void => {
+				order.push("finish");
+			});
+
+			playable.play();
+			advance(environment, 6000);
+
+			expect(order).toEqual(["trigger", "finish"]);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(5);
+		});
+
+		it("executes triggers during reverse traversal", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(4, callback);
+			playable.at(5);
+
+			playable.reverse();
+			advance(environment, 4500);
+
+			expect(positions).toEqual([4, 2, 1]);
+			expect(playable.currentTime).toBe(0.5);
+		});
+
+		it("executes triggers across multiple loop iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(1, (): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 6000);
+
+			expect(count).toBe(3);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("visits shared endpoints independently during ping-pong playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(0, callback);
+			playable.at(2, callback);
+			playable.at(5, callback);
+
+			playable.loop({
+				iterations: 2,
+				mode: "pingPong"
+			});
+
+			advance(environment, 10000);
+
+			expect(positions).toEqual([0, 2, 5, 5, 2, 0]);
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(0);
+		});
+
+		it("preserves one-shot semantics across loop iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(1).once((): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.loop({ iterations: 3 });
+			advance(environment, 6000);
+
+			expect(count).toBe(1);
+			expect(playable.duration).toBe(2);
+		});
+	});
+
+	describe("traversal interruption", (): void => {
+		it("pauses exactly at the programmed position and completes its actions", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(5)
+				.once((): void => {
+					order.push("pause");
+					playable.pause();
+				})
+				.call((): void => {
+					order.push("same position");
+				});
+
+			playable.at(6, (): void => {
+				order.push("next position");
+			});
+
+			playable.at(10);
+
+			playable.play();
+			advance(environment, 7000);
+
+			expect(order).toEqual(["pause", "same position"]);
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Paused);
+			expect(scheduler.size).toBe(0);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(order).toEqual(["pause", "same position", "next position"]);
+			expect(playable.currentTime).toBe(6);
+		});
+
+		it("interrupts the previous traversal when seeking from a trigger", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.once((): void => {
+					order.push("seek");
+					playable.seek(7);
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(3, (): void => {
+				order.push("obsolete");
+			});
+
+			playable.at(10);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["seek"]);
+			expect(playable.currentTime).toBe(9);
+		});
+
+		it("interrupts traversal when stopping from a trigger", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("stop");
+					playable.stop();
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["stop"]);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("interrupts traversal when explicitly finishing from a trigger", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(2, (): void => {
+				order.push("finish");
+				playable.finish();
+			});
+
+			playable.at(5, (): void => {
+				order.push("obsolete");
+			});
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["finish"]);
+			expect(playable.currentTime).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("interrupts traversal when clearing from a trigger", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.call((): void => {
+					order.push("clear");
+					playable.clear();
+				})
+				.call((): void => {
+					order.push("obsolete");
+				});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["clear"]);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("ignores actions removed during an active traversal", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(1, (): void => {
+				order.push("first");
+				playable.clearAt(2);
+			});
+
+			playable.at(2, (): void => {
+				order.push("removed");
+			});
+
+			playable.at(3, (): void => {
+				order.push("last");
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["first", "last"]);
+		});
+
+		it("makes new actions available on their next logical visit", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable.at(1).once((): void => {
+				order.push("first");
+
+				playable.at(1, (): void => {
+					order.push("same position");
+				});
+
+				playable.at(2, (): void => {
+					order.push("future");
+				});
+			});
+
+			playable.at(3, (): void => {
+				order.push("last");
+			});
+
+			playable.at(5);
+
+			playable.loop({ iterations: 2 });
+			advance(environment, 4000);
+
+			expect(order).toEqual(["first", "future", "last"]);
+
+			advance(environment, 3000);
+
+			expect(order).toEqual(["first", "future", "last", "same position", "future"]);
+		});
+
+		it("completes the current visit when the duration changes during execution", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+			const order: string[] = [];
+
+			playable
+				.at(2)
+				.once((): void => {
+					order.push("extend");
+					playable.at(10);
+				})
+				.call((): void => {
+					order.push("same position");
+				});
+
+			playable.at(3, (): void => {
+				order.push("next position");
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 4000);
+
+			expect(order).toEqual(["extend", "same position"]);
+			expect(playable.duration).toBe(10);
+			expect(playable.currentTime).toBe(4);
+
+			advance(environment, 0);
+
+			expect(order).toEqual(["extend", "same position", "next position"]);
+		});
+	});
+
+	describe("explicit timeline visits", (): void => {
+		it("executes only the exact seek destination during playback", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.play();
+			playable.seek(3);
+
+			expect(positions).toEqual([3]);
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("executes persistent triggers on repeated explicit seeks", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+
+			playable.seek(2);
+			playable.seek(2);
+
+			expect(count).toBe(2);
+		});
+
+		it("preserves one-shot semantics during explicit seeks", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2).once((): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+
+			playable.seek(2);
+			playable.seek(2);
+
+			expect(count).toBe(1);
+		});
+
+		it("does not execute nonzero seek destinations while paused", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			playable.pause();
+			playable.seek(2);
+
+			expect(count).toBe(0);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(count).toBe(0);
+		});
+
+		it("executes the initial position when seeking to zero while paused", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+			playable.seek(3);
+
+			playable.seek(0);
+
+			expect(count).toBe(2);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("executes the exact seek destination during reverse playback", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(1, callback);
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.reverse();
+			playable.seek(2);
+
+			expect(positions).toEqual([2]);
+			expect(playable.currentTime).toBe(2);
+		});
+
+		it("executes the initial position on stop without duplicating it on play", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.stop();
+			playable.stop();
+
+			expect(count).toBe(2);
+
+			playable.play();
+
+			expect(count).toBe(2);
+		});
+
+		it("does not execute triggers when explicitly finishing playback", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(5, (): void => {
+				count++;
+			});
+
+			playable.play();
+			playable.finish();
+
+			expect(count).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("executes the terminal position when starting reverse playback", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			playable.at(5, (time): void => {
+				positions.push(time);
+			});
+
+			playable.reverse();
+
+			expect(positions).toEqual([5]);
+		});
+
+		it("executes initial triggers again when restarting finished playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.at(2);
+
+			playable.play();
+			advance(environment, 2000);
+
+			playable.play();
+
+			expect(count).toBe(2);
+			expect(playable.currentTime).toBe(0);
+		});
+
+		it("does not duplicate zero-duration initial triggers when starting reverse playback", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(0, (): void => {
+				count++;
+			});
+
+			playable.reverse();
+
+			expect(count).toBe(1);
+			expect(playable.state).toBe(PlaybackState.Finished);
+		});
+
+		it("prevents recursive execution when a trigger seeks to its own position", (): void => {
+			const { playable, environment }: PlayableTestContext = createPlaybackContext();
+
+			let count: number = 0;
+
+			playable.at(2, (): void => {
+				count++;
+				playable.seek(2);
+			});
+
+			playable.at(5);
+
+			playable.play();
+			advance(environment, 3000);
+
+			expect(count).toBe(1);
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("does not execute stale destination triggers after a reentrant seek", (): void => {
+			const { playable }: PlayableTestContext = createPlaybackContext();
+			const positions: number[] = [];
+
+			const callback: TimelineCallback = (time): void => {
+				positions.push(time);
+			};
+
+			playable.at(2, callback);
+			playable.at(3, callback);
+			playable.at(5);
+
+			playable.once("seek", (): void => {
+				playable.seek(3);
+			});
+
+			playable.play();
+			playable.seek(2);
+
+			expect(positions).toEqual([3]);
+			expect(playable.currentTime).toBe(3);
+		});
+
+		it("defers initial reverse triggers until inherited playback can advance", (): void => {
+			const { playable: parent, scheduler, environment }: PlayableTestContext = createPlaybackContext();
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			let count: number = 0;
+
+			parent.at(10);
+
+			child.at(5, (): void => {
+				count++;
+			});
+
+			parent.addChild(child);
+
+			child.reverse();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(count).toBe(0);
+
+			parent.play();
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(count).toBe(1);
+		});
+
+		it("keeps pending initial positions valid after reducing the duration", (): void => {
+			const { playable: parent, scheduler, environment }: PlayableTestContext = createPlaybackContext();
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const positions: number[] = [];
+
+			parent.at(10);
+
+			child.at(3, (time): void => {
+				positions.push(time);
+			});
+
+			child.at(5);
+
+			parent.addChild(child);
+			child.reverse();
+
+			child.clearAt(5);
+
+			parent.play();
+
+			expect(positions).toEqual([3]);
+			expect(child.currentTime).toBe(3);
+		});
+	});
+
+	describe("scheduled child playback", (): void => {
+		it("registers child playback instructions in FIFO order", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent
+				.at(2)
+				.play(child)
+				.reverse(child)
+				.loop(child)
+				.pause(child)
+				.stop(child)
+				.seek(child, "1s")
+				.finish(child);
+
+			expect(
+				getTimeline(parent)
+					.getEntriesAt(2000)
+					.map((entry) => entry.action)
+			).toEqual([
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Play,
+						independent: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Reverse,
+						independent: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Loop,
+						independent: false,
+						iterations: Infinity,
+						mode: "normal"
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Pause,
+						all: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Stop,
+						all: false
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Seek,
+						time: 1000
+					}
+				},
+				{
+					type: TimelineActionType.Child,
+					child,
+					command: {
+						operation: TimelineChildOperation.Finish
+					}
+				}
+			]);
+
+			expect(getTimeline(parent).size).toBe(7);
+		});
+
+		it("normalizes custom child playback options", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent
+				.at(2)
+				.play(child, { independent: true })
+				.reverse(child, { independent: true })
+				.loop(child, {
+					independent: true,
+					iterations: 3,
+					mode: "pingPong"
+				})
+				.pause(child, { all: true })
+				.stop(child, { all: true })
+				.seekMillis(child, 1500);
+
+			expect(
+				getTimeline(parent)
+					.getEntriesAt(2000)
+					.map((entry) => entry.action)
+			).toMatchObject([
+				{
+					command: {
+						operation: TimelineChildOperation.Play,
+						independent: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Reverse,
+						independent: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Loop,
+						independent: true,
+						iterations: 3,
+						mode: "pingPong"
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Pause,
+						all: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Stop,
+						all: true
+					}
+				},
+				{
+					command: {
+						operation: TimelineChildOperation.Seek,
+						time: 1500
+					}
+				}
+			]);
+		});
+
+		it("preserves registered options independently of external mutations", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const options: PlayOptions = { independent: true };
+
+			parent.addChild(child);
+			parent.at(2).play(child, options);
+
+			options.independent = false;
+
+			expect(getTimeline(parent).getEntriesAt(2000)).toMatchObject([
+				{
+					action: {
+						command: {
+							operation: TimelineChildOperation.Play,
+							independent: true
+						}
+					}
+				}
+			]);
+		});
+
+		it("rejects playback instructions targeting unattached playables", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const point: TimelinePoint = parent.at(2);
+
+			expect(() => point.play(child)).toThrow(Error);
+			expect(getTimeline(parent).getEntriesAt(2000)).toMatchObject([
+				{
+					action: {
+						type: TimelineActionType.Marker
+					}
+				}
+			]);
+		});
+
+		it("rejects playback instructions targeting indirect descendants", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const descendant: Playable = new Playable();
+
+			parent.addChild(child);
+			child.addChild(descendant);
+
+			expect(() => parent.at(2).play(descendant)).toThrow(Error);
+		});
+
+		it("rejects invalid loop configuration", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(() => parent.at(2).loop(child, { iterations: 0 })).toThrow(RangeError);
+		});
+
+		it("rejects invalid child seek positions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(() => parent.at(2).seekMillis(child, Infinity)).toThrow(RangeError);
+		});
+
+		it("replaces temporal markers with child playback instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			const point: TimelinePoint = parent.at(2);
+
+			expect(point.play(child)).toBe(point);
+			expect(getTimeline(parent).size).toBe(1);
+		});
+
+		it("removes scheduled instructions when detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const otherChild: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.addChild(otherChild);
+
+			child.at(10);
+
+			parent.at(2).play(child).play(otherChild);
+			parent.at(5).pause(child);
+			parent.at(8).stop(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(1);
+			expect(parent.duration).toBe(2);
+			expect(child.duration).toBe(10);
+			expect(child.parent).toBeNull();
+		});
+
+		it("does not restore removed instructions when reattaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.removeChild(child);
+			parent.addChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(parent.duration).toBe(0);
+		});
+
+		it("preserves other action types when detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const callback: TimelineCallback = (): void => {};
+
+			parent.addChild(child);
+
+			parent.at(2).play(child).call(callback);
+			parent.at(5);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(2);
+			expect(parent.duration).toBe(5);
+		});
+
+		it("preserves child instructions when clearing only markers", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2);
+			parent.at(2).play(child);
+
+			parent.clearAt(2, { markersOnly: true });
+
+			expect(getTimeline(parent).size).toBe(1);
+			expect(parent.duration).toBe(2);
+		});
+
+		it("removes cleared instructions from the child index", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.clearAt(2);
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+		});
+
+		it("clears the child index alongside the timeline", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.clear({ cascade: false });
+			parent.addChild(child);
+			parent.at(5).play(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).size).toBe(0);
+			expect(parent.duration).toBe(0);
+		});
+	});
+
+	describe("child instruction indexing", (): void => {
+		it("returns child instructions in chronological and FIFO order", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+			const otherChild: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.addChild(otherChild);
+
+			parent.at(5).play(child);
+			parent.at(2).pause(child);
+			parent.at(2).play(otherChild);
+			parent.at(2).stop(child);
+			parent.at(1);
+
+			const entries: readonly TimelineChildEntry[] = getTimeline(parent).getChildEntries(child);
+
+			expect(entries.map((entry) => entry.time)).toEqual([2000, 2000, 5000]);
+
+			expect(entries.map((entry) => entry.action.command.operation)).toEqual([
+				TimelineChildOperation.Pause,
+				TimelineChildOperation.Stop,
+				TimelineChildOperation.Play
+			]);
+		});
+
+		it("returns no instructions for an unscheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
+		});
+
+		it("excludes removed child instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.clearAt(2);
+
+			expect(
+				getTimeline(parent)
+					.getChildEntries(child)
+					.map((entry) => entry.time)
+			).toEqual([5000]);
+		});
+
+		it("returns no instructions after detaching a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.removeChild(child);
+
+			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
 		});
 	});
 });

@@ -4,8 +4,10 @@ import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { LoopMode } from "@/types/LoopMode";
 import {
 	getPlaybackDuration,
+	getPlaybackElapsedTime,
 	normalizeIterations,
 	normalizeLoopMode,
+	resolveBackwardPlaybackPosition,
 	resolvePlaybackPosition,
 	resolveSeekPosition
 } from "@/utils/playbackPosition";
@@ -32,6 +34,9 @@ const POSITION_CASES: [LoopMode, number, number, PlaybackPosition][] = [
 	["pingPong", 2, 10000, { position: 0, iterationIndex: 1, isReversed: true }],
 	["pingPong", 3, 15000, { position: 5000, iterationIndex: 2, isReversed: false }]
 ];
+
+const BACKWARD_DURATION: number = 5000;
+const BACKWARD_ITERATIONS: number = 3;
 
 describe("playbackPosition", (): void => {
 	describe("normalizeIterations", (): void => {
@@ -190,6 +195,102 @@ describe("playbackPosition", (): void => {
 			expect(position).toEqual({
 				position: 2000,
 				iterationIndex: 2,
+				isReversed: false
+			});
+		});
+	});
+
+	describe("resolveBackwardPlaybackPosition", (): void => {
+		it("preserves positions within an iteration", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				7000,
+				BACKWARD_DURATION,
+				BACKWARD_ITERATIONS,
+				"normal"
+			);
+
+			expect(position).toEqual({
+				position: 2000,
+				iterationIndex: 1,
+				isReversed: false
+			});
+		});
+
+		it("preserves the beginning of the playback sequence", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				0,
+				BACKWARD_DURATION,
+				BACKWARD_ITERATIONS,
+				"normal"
+			);
+
+			expect(position).toEqual({
+				position: 0,
+				iterationIndex: 0,
+				isReversed: false
+			});
+		});
+
+		it("resolves iteration boundaries to the preceding normal iteration", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				5000,
+				BACKWARD_DURATION,
+				BACKWARD_ITERATIONS,
+				"normal"
+			);
+
+			expect(position).toEqual({
+				position: 5000,
+				iterationIndex: 0,
+				isReversed: false
+			});
+
+			expect(getPlaybackElapsedTime(position, BACKWARD_DURATION)).toBe(5000);
+		});
+
+		it("resolves iteration boundaries to the preceding reversed iteration", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				10000,
+				BACKWARD_DURATION,
+				BACKWARD_ITERATIONS,
+				"pingPong"
+			);
+
+			expect(position).toEqual({
+				position: 0,
+				iterationIndex: 1,
+				isReversed: true
+			});
+
+			expect(getPlaybackElapsedTime(position, BACKWARD_DURATION)).toBe(10000);
+		});
+
+		it("preserves the terminal position of a finite sequence", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				15000,
+				BACKWARD_DURATION,
+				BACKWARD_ITERATIONS,
+				"normal"
+			);
+
+			expect(position).toEqual({
+				position: 5000,
+				iterationIndex: 2,
+				isReversed: false
+			});
+		});
+
+		it("supports backward traversal of infinite sequences", (): void => {
+			const position: PlaybackPosition = resolveBackwardPlaybackPosition(
+				20000,
+				BACKWARD_DURATION,
+				Infinity,
+				"normal"
+			);
+
+			expect(position).toEqual({
+				position: 5000,
+				iterationIndex: 3,
 				isReversed: false
 			});
 		});

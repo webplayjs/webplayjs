@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { Clock } from "@/core/Clock";
 
+import { FakeSchedulerEnvironment } from "../helpers/FakeSchedulerEnvironment";
+
 describe("Clock", () => {
 	describe("constructor", () => {
 		it("initializes with zero time and a paused state", (): void => {
@@ -122,6 +124,15 @@ describe("Clock", () => {
 
 			expect(clock.currentTime).toBe(4500);
 		});
+
+		it("starts playback from an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+
+			expect(clock.currentTime).toBe(300);
+			expect(clock.isRunning).toBe(true);
+		});
 	});
 
 	describe("pause", () => {
@@ -150,6 +161,36 @@ describe("Clock", () => {
 			clock.pause();
 
 			expect(clock.currentTime).toBe(1000);
+		});
+
+		it("pauses playback at an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.pause(2200);
+
+			expect(clock.currentTime).toBe(200);
+			expect(clock.isRunning).toBe(false);
+		});
+
+		it("preserves backward progression when resuming", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+			clock.pause();
+			environment.advanceTime(2000);
+
+			expect(clock.currentTime).toBe(4000);
+			expect(clock.isRunning).toBe(false);
+
+			clock.start();
+			environment.advanceTime(1000);
+
+			expect(clock.currentTime).toBe(3000);
 		});
 	});
 
@@ -220,6 +261,41 @@ describe("Clock", () => {
 			expect(clock.currentTime).toBe(1500);
 			expect(clock.isRunning).toBe(false);
 		});
+
+		it("seeks using an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.seek(750, 2200);
+
+			expect(clock.currentTime).toBe(850);
+			expect(clock.isRunning).toBe(true);
+		});
+
+		it("changes the temporal position during backward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+			clock.seek(5000);
+			environment.advanceTime(1000);
+
+			expect(clock.currentTime).toBe(4000);
+			expect(clock.isBackward).toBe(true);
+			expect(clock.isRunning).toBe(true);
+		});
+
+		it("rejects negative seek positions during backward progression", (): void => {
+			const clock: Clock = new Clock();
+
+			clock.seek(5000);
+			clock.setBackward(true);
+
+			expect(() => clock.seek(-1)).toThrow(RangeError);
+			expect(clock.currentTime).toBe(5000);
+		});
 	});
 
 	describe("reset", () => {
@@ -247,6 +323,18 @@ describe("Clock", () => {
 			time = 6000;
 
 			expect(clock.currentTime).toBe(1000);
+		});
+
+		it("preserves the configured backward direction", (): void => {
+			const clock: Clock = new Clock();
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.reset();
+
+			expect(clock.currentTime).toBe(0);
+			expect(clock.isBackward).toBe(true);
+			expect(clock.isRunning).toBe(false);
 		});
 	});
 
@@ -281,6 +369,234 @@ describe("Clock", () => {
 			clock.stop();
 
 			expect(clock.currentTime).toBe(0);
+			expect(clock.isRunning).toBe(false);
+		});
+
+		it("resets running playback at an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+			clock.reset(2250);
+
+			expect(clock.currentTime).toBe(50);
+			expect(clock.isRunning).toBe(true);
+		});
+
+		it("pauses and resets without changing the direction", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+			clock.stop();
+
+			expect(clock.currentTime).toBe(0);
+			expect(clock.isBackward).toBe(true);
+			expect(clock.isRunning).toBe(false);
+		});
+	});
+
+	describe("getTimeAt", (): void => {
+		it("resolves elapsed time using an explicit source timestamp", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.start(2000);
+
+			expect(clock.getTimeAt(2200)).toBe(200);
+			expect(clock.currentTime).toBe(300);
+		});
+
+		it("preserves the position of a paused clock", (): void => {
+			const clock: Clock = new Clock((): number => 2300);
+
+			clock.seek(500);
+
+			expect(clock.getTimeAt(2200)).toBe(500);
+		});
+
+		it("preserves overshoot beyond the initial temporal position", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(1000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1500);
+
+			expect(clock.currentTime).toBe(-500);
+		});
+
+		it("preserves fractional temporal precision during backward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(1000.75);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(100.25);
+
+			expect(clock.currentTime).toBe(900.5);
+		});
+
+		it("returns positive zero when reaching the initial temporal position", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(1000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+
+			expect(clock.currentTime).toBe(0);
+		});
+	});
+
+	describe("isBackward", (): void => {
+		it("starts with forward temporal progression", (): void => {
+			const clock: Clock = new Clock();
+
+			expect(clock.isBackward).toBe(false);
+		});
+	});
+
+	describe("setBackward", (): void => {
+		it("preserves the position when changing to backward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.start();
+			environment.advanceTime(5000);
+			clock.setBackward(true);
+
+			expect(clock.currentTime).toBe(5000);
+			expect(clock.isBackward).toBe(true);
+			expect(clock.isRunning).toBe(true);
+		});
+
+		it("decreases the temporal position during backward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1500);
+
+			expect(clock.currentTime).toBe(3500);
+		});
+
+		it("preserves the position when restoring forward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(2000);
+			clock.setBackward(false);
+
+			expect(clock.currentTime).toBe(3000);
+			expect(clock.isBackward).toBe(false);
+
+			environment.advanceTime(1000);
+
+			expect(clock.currentTime).toBe(4000);
+		});
+
+		it("preserves the paused state when changing direction", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			environment.advanceTime(2000);
+
+			expect(clock.currentTime).toBe(5000);
+			expect(clock.isRunning).toBe(false);
+			expect(clock.isBackward).toBe(true);
+		});
+
+		it("ignores requests for the current direction", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(false);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+			clock.setBackward(true);
+			environment.advanceTime(1000);
+
+			expect(clock.currentTime).toBe(3000);
+		});
+
+		it("changes direction at a historical source timestamp", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.start();
+			environment.advanceTime(5000);
+			clock.setBackward(true, 4000);
+
+			expect(clock.getTimeAt(4000)).toBe(4000);
+			expect(clock.currentTime).toBe(3000);
+		});
+	});
+
+	describe("getTimestampFor", (): void => {
+		it("calculates source timestamps during forward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.start();
+			environment.advanceTime(1000);
+
+			expect(clock.getTimestampFor(3000, 1000)).toBe(3000);
+		});
+
+		it("calculates source timestamps during backward progression", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(5000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1000);
+
+			expect(clock.getTimestampFor(2000, 1000)).toBe(3000);
+		});
+
+		it("preserves historical deadlines after exceeding the initial position", (): void => {
+			const environment: FakeSchedulerEnvironment = new FakeSchedulerEnvironment();
+			const clock: Clock = new Clock(environment.timeSource);
+
+			clock.seek(1000);
+			clock.setBackward(true);
+			clock.start();
+			environment.advanceTime(1500);
+
+			expect(clock.getTimestampFor(0, 1500)).toBe(1000);
+		});
+
+		it("calculates hypothetical deadlines while paused in forward progression", (): void => {
+			const clock: Clock = new Clock();
+
+			clock.seek(2000);
+
+			expect(clock.getTimestampFor(5000, 10000)).toBe(13000);
+			expect(clock.isRunning).toBe(false);
+		});
+
+		it("calculates hypothetical deadlines while paused in backward progression", (): void => {
+			const clock: Clock = new Clock();
+
+			clock.seek(5000);
+			clock.setBackward(true);
+
+			expect(clock.getTimestampFor(2000, 10000)).toBe(13000);
 			expect(clock.isRunning).toBe(false);
 		});
 	});

@@ -2,6 +2,7 @@ import { describe, test } from "vitest";
 
 import { Playable } from "@/core/Playable";
 import { Scheduler } from "@/core/Scheduler";
+import { PlaybackState } from "@/enums/PlaybackState";
 
 import { FakeSchedulerEnvironment } from "../helpers/FakeSchedulerEnvironment";
 
@@ -10,6 +11,12 @@ const LOAD_SIZES: readonly number[] = [100, 1000, 10000];
 const TREE_BRANCHING_FACTOR: number = 8;
 const PLAYBACK_DURATION: number = 60;
 const FRAME_INTERVAL: number = 16;
+
+const MILLIS_PER_SECOND: number = 1000;
+const ACTION_INTERVAL: number = 1;
+const CHILD_START_TIME: number = 1;
+const SEEK_POSITION: number = 30;
+const PING_PONG_ITERATIONS: number = 2;
 
 const BENCHMARK_TIMEOUT: number = 120000;
 const BENCHMARK_ITERATIONS: number = 15;
@@ -43,10 +50,11 @@ const createFixture = (size: number, branchingFactor: number): PlayableBenchmark
 	});
 
 	const root: Playable = new Playable({
-		duration: PLAYBACK_DURATION,
 		scheduler,
 		timeSource: environment.timeSource
 	});
+
+	root.at(PLAYBACK_DURATION);
 
 	const nodes: Playable[] = [root];
 	const edges: PlayableEdge[] = [];
@@ -59,10 +67,11 @@ const createFixture = (size: number, branchingFactor: number): PlayableBenchmark
 		}
 
 		const child: Playable = new Playable({
-			duration: PLAYBACK_DURATION,
 			scheduler,
 			timeSource: environment.timeSource
 		});
+
+		child.at(PLAYBACK_DURATION);
 
 		nodes.push(child);
 		edges.push({ parent, child });
@@ -105,10 +114,12 @@ const createPlayingFixture = (
 };
 
 const restoreDurations = (fixture: PlayableBenchmarkFixture): void => {
-	fixture.root.duration = PLAYBACK_DURATION;
+	fixture.root.clearAt(PLAYBACK_DURATION, { markersOnly: true });
+	fixture.root.at(PLAYBACK_DURATION);
 
 	for (const edge of fixture.edges) {
-		edge.child.duration = PLAYBACK_DURATION;
+		edge.child.clearAt(PLAYBACK_DURATION, { markersOnly: true });
+		edge.child.at(PLAYBACK_DURATION);
 	}
 };
 
@@ -123,6 +134,29 @@ const registerPauseListeners = (fixture: PlayableBenchmarkFixture): void => {
 const runFrame = (fixture: PlayableBenchmarkFixture): void => {
 	fixture.environment.advanceTime(FRAME_INTERVAL);
 	fixture.environment.runFrame();
+};
+
+const advanceTimeline = (fixture: PlayableBenchmarkFixture, milliseconds: number): void => {
+	fixture.environment.advanceTime(milliseconds);
+	fixture.environment.runFrame();
+	fixture.environment.flushMicrotasks();
+};
+
+const createScheduledFixture = (size: number): PlayableBenchmarkFixture => {
+	const fixture: PlayableBenchmarkFixture = createFixture(size, size);
+
+	attachHierarchy(fixture);
+
+	for (const edge of fixture.edges) {
+		edge.parent.at(CHILD_START_TIME).play(edge.child);
+	}
+
+	return fixture;
+};
+
+const prepareForwardPlayback = (fixture: PlayableBenchmarkFixture): void => {
+	fixture.root.stop();
+	fixture.root.play();
 };
 
 const clearFixtures = (...fixtures: PlayableBenchmarkFixture[]): void => {
@@ -387,6 +421,188 @@ describe("Playable performance", () => {
 					);
 				} finally {
 					clearFixtures(dependent, independent, cleanup);
+				}
+			});
+		});
+	}
+});
+
+describe("Timeline performance", () => {
+	for (const size of LOAD_SIZES) {
+		describe(`${size} scheduled actions`, () => {
+			test("trigger dispatch", { timeout: BENCHMARK_TIMEOUT }, async ({ bench }): Promise<void> => {
+				const distributed: PlayableBenchmarkFixture = createFixture(0, TREE_BRANCHING_FACTOR);
+				const grouped: PlayableBenchmarkFixture = createFixture(0, TREE_BRANCHING_FACTOR);
+
+				const durationMillis: number = PLAYBACK_DURATION * MILLIS_PER_SECOND;
+
+				let executions: number = 0;
+
+				const callback = (): void => {
+					executions++;
+				};
+
+				const reset = (fixture: PlayableBenchmarkFixture): void => {
+					fixture.root.stop();
+					executions = 0;
+				};
+
+				const execute = (
+					fixture: PlayableBenchmarkFixture,
+					elapsedTime: number,
+					expectedExecutions: number
+				): void => {
+					advanceTimeline(fixture, elapsedTime);
+
+					if (executions !== expectedExecutions) {
+						throw new Error("Unexpected number of trigger executions.");
+					}
+				};
+
+				for (let index: number = 0; index < size; index++) {
+					distributed.root.atMillis((index + 1) * ACTION_INTERVAL, callback);
+					grouped.root.atMillis(ACTION_INTERVAL, callback);
+				}
+
+				try {
+					await bench.compare(
+						bench(
+							"Distributed trigger dispatch",
+							{
+								beforeEach: (): void => {
+									reset(distributed);
+									distributed.root.play();
+								}
+							},
+							(): void => {
+								execute(distributed, durationMillis, size);
+							}
+						),
+						bench(
+							"Grouped trigger dispatch",
+							{
+								beforeEach: (): void => {
+									reset(grouped);
+									grouped.root.play();
+								}
+							},
+							(): void => {
+								execute(grouped, durationMillis, size);
+							}
+						),
+						bench(
+							"Reverse trigger dispatch",
+							{
+								beforeEach: (): void => {
+									reset(distributed);
+									distributed.root.reverse();
+								}
+							},
+							(): void => {
+								execute(distributed, durationMillis, size);
+							}
+						),
+						bench(
+							"Ping-pong trigger dispatch",
+							{
+								beforeEach: (): void => {
+									reset(distributed);
+
+									distributed.root.loop({
+										iterations: PING_PONG_ITERATIONS,
+										mode: "pingPong"
+									});
+								}
+							},
+							(): void => {
+								execute(
+									distributed,
+									durationMillis * PING_PONG_ITERATIONS,
+									size * PING_PONG_ITERATIONS
+								);
+							}
+						),
+						BENCHMARK_OPTIONS
+					);
+				} finally {
+					clearFixtures(distributed, grouped);
+				}
+			});
+
+			test("scheduled child execution", { timeout: BENCHMARK_TIMEOUT }, async ({ bench }): Promise<void> => {
+				const fixture: PlayableBenchmarkFixture = createScheduledFixture(size);
+
+				const startMillis: number = CHILD_START_TIME * MILLIS_PER_SECOND;
+				const reverseMillis: number = PLAYBACK_DURATION * MILLIS_PER_SECOND;
+
+				try {
+					prepareForwardPlayback(fixture);
+					advanceTimeline(fixture, startMillis);
+
+					if (!fixture.edges.every((edge): boolean => edge.child.state === PlaybackState.Playing)) {
+						throw new Error("Scheduled children did not start.");
+					}
+
+					fixture.root.seek(SEEK_POSITION);
+
+					if (
+						!fixture.edges.every(
+							(edge): boolean =>
+								edge.child.state === PlaybackState.Playing &&
+								edge.child.currentTime === SEEK_POSITION - CHILD_START_TIME
+						)
+					) {
+						throw new Error("Scheduled children were not reconstructed.");
+					}
+
+					fixture.root.stop();
+					fixture.root.reverse();
+
+					advanceTimeline(fixture, reverseMillis);
+
+					if (!fixture.edges.every((edge): boolean => edge.child.state === PlaybackState.Stopped)) {
+						throw new Error("Reverse child boundaries were not reconstructed.");
+					}
+
+					await bench.compare(
+						bench(
+							"Scheduled child execution",
+							{
+								beforeEach: (): void => {
+									prepareForwardPlayback(fixture);
+								}
+							},
+							(): void => {
+								advanceTimeline(fixture, startMillis);
+							}
+						),
+						bench(
+							"Child state reconstruction",
+							{
+								beforeEach: (): void => {
+									prepareForwardPlayback(fixture);
+								}
+							},
+							(): void => {
+								fixture.root.seek(SEEK_POSITION);
+							}
+						),
+						bench(
+							"Reverse child boundary",
+							{
+								beforeEach: (): void => {
+									fixture.root.stop();
+									fixture.root.reverse();
+								}
+							},
+							(): void => {
+								advanceTimeline(fixture, reverseMillis);
+							}
+						),
+						BENCHMARK_OPTIONS
+					);
+				} finally {
+					clearFixtures(fixture);
 				}
 			});
 		});

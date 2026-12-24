@@ -21,9 +21,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: 60,
 				scheduler
 			});
+
+			playable.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -91,9 +92,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: "100ms",
 				scheduler
 			});
+
+			playable.at("100ms");
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -137,9 +139,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: 60,
 				scheduler
 			});
+
+			playable.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -199,9 +202,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: 60,
 				scheduler
 			});
+
+			playable.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -252,9 +256,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: "100ms",
 				scheduler
 			});
+
+			playable.at("100ms");
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -310,9 +315,10 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 			const playable: Playable = new window.temporalCore.playableClass({
-				duration: 60,
 				scheduler
 			});
+
+			playable.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -369,10 +375,15 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 
-			const parent: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const dependent: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const independent: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const descendant: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
+			const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const dependent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const independent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const descendant: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			parent.at(60);
+			dependent.at(60);
+			independent.at(60);
+			descendant.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -473,8 +484,11 @@ test.describe("PlayableCore", (): void => {
 	test("preserves notification order during reentrant hierarchical playback", async ({ page }): Promise<void> => {
 		const result: PlaybackEventResult = await page.evaluate((): PlaybackEventResult => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
-			const parent: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const child: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
+			const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const child: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			parent.at(60);
+			child.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 			const order: string[] = [];
@@ -526,9 +540,13 @@ test.describe("PlayableCore", (): void => {
 		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
 			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
 
-			const parent: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const child: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
-			const unrelated: Playable = new window.temporalCore.playableClass({ duration: 60, scheduler });
+			const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const child: Playable = new window.temporalCore.playableClass({ scheduler });
+			const unrelated: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			parent.at(60);
+			child.at(60);
+			unrelated.at(60);
 
 			const states: typeof PlaybackState = window.temporalCore.playbackState;
 
@@ -557,14 +575,14 @@ test.describe("PlayableCore", (): void => {
 					parent.state === states.Stopped &&
 					child.state === states.Stopped;
 
-				const registrationsReleased: boolean = scheduler.size === 1;
+				const registrationsReleased: boolean = scheduler.size === 0;
 
 				await window.temporalCore.waitForFrames();
 
 				const unrelatedProgressed: boolean =
 					unrelated.state === states.Playing && unrelated.currentTime > unrelatedTime;
 
-				parent.duration = 60;
+				parent.at(60);
 
 				parent.play();
 
