@@ -995,4 +995,268 @@ describe("Child playback reconstruction", (): void => {
 		expect(stopCount).toBe(1);
 		expect(context.scheduler.size).toBe(0);
 	});
+
+	it("restores dependent children when restarting completed playback", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(5);
+
+		parent.at(2).play(child);
+		parent.at(10);
+
+		parent.play();
+		advance(context, 10000);
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+		expect(child.state).toBe(PlaybackState.Finished);
+		expect(child.currentTime).toBe(5);
+
+		parent.play();
+
+		expect(parent.state).toBe(PlaybackState.Playing);
+		expect(parent.currentTime).toBe(0);
+		expect(child.state).toBe(PlaybackState.Stopped);
+		expect(child.currentTime).toBe(0);
+
+		advance(context, 3000);
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(1);
+	});
+
+	it("does not execute reconstructed initial child instructions when restarting", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		let parentTriggerCount: number = 0;
+		let childTriggerCount: number = 0;
+
+		parent.addChild(child);
+
+		child.at(4, (): void => {
+			childTriggerCount++;
+		});
+
+		child.at(10);
+
+		parent.at(0, (): void => {
+			parentTriggerCount++;
+		});
+
+		parent.at(0).play(child);
+		parent.at(0).seek(child, 4);
+		parent.at(12);
+
+		parent.play();
+
+		expect(child.currentTime).toBe(4);
+		expect(parentTriggerCount).toBe(1);
+		expect(childTriggerCount).toBe(1);
+
+		advance(context, 12000);
+
+		expect(parent.state).toBe(PlaybackState.Finished);
+
+		parent.play();
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(4);
+		expect(parentTriggerCount).toBe(2);
+		expect(childTriggerCount).toBe(1);
+	});
+
+	it("preserves manually paused independent playback across restarts", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(0).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.play();
+		advance(context, 2000);
+
+		child.pause();
+
+		parent.stop();
+		parent.play();
+
+		expect(child.isIndependent).toBe(true);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(2);
+
+		advance(context, 1000);
+
+		parent.finish();
+		parent.play();
+
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(2);
+	});
+
+	it("restores initial independent playback after a forced stop", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(0).loop(child, {
+			independent: true
+		});
+
+		parent.at(20);
+
+		parent.play();
+		advance(context, 3000);
+
+		parent.stop({
+			all: true
+		});
+
+		expect(child.state).toBe(PlaybackState.Stopped);
+		expect(child.currentTime).toBe(0);
+
+		parent.play();
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.isIndependent).toBe(true);
+		expect(child.currentTime).toBe(0);
+
+		advance(context, 2000);
+
+		expect(child.currentTime).toBe(2);
+	});
+
+	it("preserves reconstructed initial positions when starting after seeking to zero", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		let triggerCount: number = 0;
+
+		parent.addChild(child);
+
+		child.at(4, (): void => {
+			triggerCount++;
+		});
+
+		child.at(10);
+
+		parent.at(0).play(child);
+		parent.at(0).seek(child, 4);
+		parent.at(20);
+
+		parent.seek(0);
+
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(4);
+		expect(triggerCount).toBe(0);
+
+		parent.play();
+
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(4);
+		expect(triggerCount).toBe(0);
+
+		advance(context, 1000);
+
+		expect(child.currentTime).toBe(5);
+	});
+
+	it("reconstructs updated initial instructions when restarting stopped playback", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(10);
+
+		parent.at(0).play(child);
+		parent.at(20);
+
+		parent.play();
+		advance(context, 3000);
+
+		parent.stop();
+
+		parent.clearAt(0);
+		parent.at(0).seek(child, 3);
+
+		parent.play();
+
+		expect(parent.state).toBe(PlaybackState.Playing);
+		expect(child.state).toBe(PlaybackState.Paused);
+		expect(child.currentTime).toBe(3);
+	});
+
+	it("reconstructs scheduled children at the reverse playback starting position", (): void => {
+		const context: ReconstructionContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.addChild(child);
+
+		child.at(5);
+
+		parent.at(2).loop(child);
+		parent.at(8);
+
+		parent.reverse();
+
+		expect(parent.state).toBe(PlaybackState.Playing);
+		expect(parent.currentTime).toBe(8);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(1);
+	});
+
+	it("reconstructs nested playback when restarting through a scheduled instruction", (): void => {
+		const context: ReconstructionContext = createContext();
+		const root: Playable = createPlayable(context);
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		let triggerCount: number = 0;
+
+		root.addChild(parent);
+		parent.addChild(child);
+
+		child.at(1, (): void => {
+			triggerCount++;
+		});
+
+		child.at(2);
+
+		parent.at(1).play(child);
+		parent.at(4);
+
+		root.at(0).play(parent);
+		root.at(6).play(parent);
+		root.at(12);
+
+		root.play();
+		advance(context, 8000);
+
+		expect(root.currentTime).toBe(8);
+		expect(parent.state).toBe(PlaybackState.Playing);
+		expect(parent.currentTime).toBe(2);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(1);
+		expect(triggerCount).toBe(2);
+	});
 });

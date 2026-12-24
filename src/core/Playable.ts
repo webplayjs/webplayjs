@@ -117,6 +117,8 @@ export class Playable {
 	 * Starts or resumes forward playback.
 	 *
 	 * A finished playable starts a new playback from its initial position.
+	 * Scheduled child playback is reconstructed when restarting a prepared
+	 * or completed timeline.
 	 *
 	 * @param options - The options applied to the requested playback.
 	 */
@@ -128,6 +130,7 @@ export class Playable {
 	 * Starts or resumes reverse playback.
 	 *
 	 * A stopped or finished playable starts reverse playback from its final position.
+	 * Scheduled child playback is reconstructed at the starting position.
 	 *
 	 * @param options - The options applied to the requested playback.
 	 */
@@ -141,6 +144,8 @@ export class Playable {
 	 * An equivalent playback configuration preserves the current iteration.
 	 * Changing the configuration starts a new sequence of iterations while
 	 * preserving the effective timeline position.
+	 * Scheduled child playback is reconstructed when restarting a prepared
+	 * or completed timeline.
 	 *
 	 * @param options - The options defining the repeated playback.
 	 * @throws {TypeError} If a playback option has an unsupported type.
@@ -522,6 +527,7 @@ export class Playable {
 	private pendingInitialPosition: PlaybackPosition | null = null;
 	private activeVisitTimestamp: number | null = null;
 	private pendingInitialChildCommandsOnly: boolean = false;
+	private initialStatePrepared: boolean = false;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 
@@ -601,21 +607,31 @@ export class Playable {
 			return;
 		}
 
+		const shouldReconstruct: boolean =
+			this.childTracks.size > EMPTY_SIZE &&
+			(startsFromFinished || (startsFromStopped && (this.initialStatePrepared || mode === REVERSE_MODE)));
+
+		const reconstructionTimestamp: number | null = shouldReconstruct
+			? (timestamp ?? this.scheduler.currentTime)
+			: null;
+
+		const playbackTimestamp: number | undefined = reconstructionTimestamp ?? timestamp;
+
 		let traversalStart: PlaybackPosition | null = null;
 
 		if (startsFromStopped || startsFromFinished) {
-			this.clock.reset(timestamp);
+			this.clock.reset(playbackTimestamp);
 			this.positionSnapshot = null;
 
 			traversalStart = resolvePlaybackPosition(INITIAL_TIME, this.durationTime, iterations, mode);
 		} else if (configurationChanged) {
 			const elapsedTime: number = this.getElapsedTimeForPosition({
-				position: this.getPlaybackPositionAt(timestamp).position,
+				position: this.getPlaybackPositionAt(playbackTimestamp).position,
 				iterationIndex: FIRST_ITERATION,
 				isReversed: mode === REVERSE_MODE
 			});
 
-			this.clock.seek(elapsedTime, timestamp);
+			this.clock.seek(elapsedTime, playbackTimestamp);
 			this.positionSnapshot = null;
 
 			traversalStart = resolvePlaybackPosition(elapsedTime, this.durationTime, iterations, mode);
@@ -623,6 +639,8 @@ export class Playable {
 
 		const wasPlaying: boolean = this.playbackState === PlaybackState.Playing;
 		const transitions: PlaybackTransition[] = [];
+
+		let reconstructionNotifications: (() => void)[] | undefined;
 
 		this.playbackMode = mode;
 		this.iterations = iterations;
@@ -632,20 +650,32 @@ export class Playable {
 		if (traversalStart !== null) {
 			this.resetTraversal(traversalStart);
 
+			this.initialStatePrepared = false;
+
+			if (reconstructionTimestamp !== null) {
+				reconstructionNotifications = [];
+
+				this.reconstructChildTracks(
+					traversalStart.position,
+					reconstructionTimestamp,
+					reconstructionNotifications
+				);
+			}
+
 			if (
 				startsFromFinished ||
 				(startsFromStopped && mode === REVERSE_MODE && this.durationTime > INITIAL_TIME)
 			) {
 				this.pendingInitialPosition = traversalStart;
-			} else if (startsFromStopped && this.childTracks.size > EMPTY_SIZE && !traversalStart.isReversed) {
+			} else if (startsFromStopped && this.childTracks.size > EMPTY_SIZE && reconstructionTimestamp === null) {
 				this.pendingInitialPosition = traversalStart;
 				this.pendingInitialChildCommandsOnly = true;
 			}
 		}
 
-		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, timestamp);
+		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, playbackTimestamp);
 
-		Playable.emitPlaybackTransitions(transitions);
+		Playable.emitPlaybackTransitions(transitions, reconstructionNotifications);
 
 		this.notifyDurationChange();
 
@@ -796,6 +826,7 @@ export class Playable {
 
 		this.playbackIntent = state.state;
 		this.playbackState = state.state;
+		this.initialStatePrepared = state.state === PlaybackState.Stopped;
 
 		this.applyPlaybackPosition(state.position, state.elapsedTime, timestamp);
 		this.resetTraversal(state.position);
@@ -1109,7 +1140,7 @@ export class Playable {
 					: initialVisit;
 
 				if (
-					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime, true) ||
+					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime, childCommandsOnly) ||
 					this.haltAfterVisit
 				) {
 					return false;
@@ -1202,6 +1233,7 @@ export class Playable {
 		if (!isPlaybackRequested) {
 			this.playbackIntent = isInitial ? PlaybackState.Stopped : PlaybackState.Paused;
 			this.playbackState = this.playbackIntent;
+			this.initialStatePrepared = isInitial;
 		}
 
 		return position;
@@ -1263,10 +1295,19 @@ export class Playable {
 		}
 	}
 
-	private static emitPlaybackTransitions(transitions: readonly PlaybackTransition[]): void {
+	private static emitPlaybackTransitions(
+		transitions: readonly PlaybackTransition[],
+		afterTransitions?: readonly (() => void)[]
+	): void {
 		const notifications: (() => void)[] = transitions.map((transition: PlaybackTransition): (() => void) =>
 			transition.playable.createPlaybackNotification(transition.event)
 		);
+
+		if (afterTransitions !== undefined) {
+			for (const notification of afterTransitions) {
+				notifications.push(notification);
+			}
+		}
 
 		Playable.dispatchPlaybackNotifications(notifications);
 	}
@@ -1289,6 +1330,8 @@ export class Playable {
 	}
 
 	private stopPlayback(context: StopPlaybackContext, all: boolean, timestamp: number): void {
+		this.initialStatePrepared = true;
+
 		if (all) {
 			this.pauseAllRequested = false;
 		}
@@ -1348,6 +1391,7 @@ export class Playable {
 		this.independent = DEFAULT_INDEPENDENT;
 		this.iterations = SINGLE_ITERATION;
 		this.pauseAllRequested = false;
+		this.initialStatePrepared = false;
 
 		this.durationTime = INITIAL_TIME;
 		this.playbackDurationTime = this.durationTime;
