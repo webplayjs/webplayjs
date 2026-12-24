@@ -1626,8 +1626,7 @@ export class Playable {
 		}
 
 		const timestamp: number = this.scheduler.currentTime;
-		const elapsedTime: number = this.clock.getTimeAt(timestamp);
-		const deadline: number = timestamp - elapsedTime + nextTime;
+		const deadline: number = this.clock.getTimestampFor(nextTime, timestamp);
 
 		this.coordinator.schedule(
 			this,
