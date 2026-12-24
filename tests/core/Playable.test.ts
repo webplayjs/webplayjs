@@ -1917,6 +1917,228 @@ describe("Playable", (): void => {
 			expect(() => playable.seek("invalid")).toThrow();
 			expect(playable.currentTime).toBe(2);
 		});
+
+		it("restores preceding child playback when leaving an exact reverse seek boundary", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.seek(5);
+
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("resumes finished children when leaving a natural completion boundary in reverse", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			let executions: number = 0;
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.at(7, (): void => {
+				executions++;
+			});
+
+			parent.reverse();
+			parent.seek(7);
+
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+			expect(executions).toBe(1);
+
+			advance(context.environment, 1000);
+
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(4);
+			expect(executions).toBe(1);
+		});
+
+		it("preserves an exact reverse seek boundary while playback is paused", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.pause();
+			parent.seek(5);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			parent.reverse();
+
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("restores preceding playback at nested reverse seek boundaries", (): void => {
+			const context: PlayableTestContext = createContext(20);
+			const root: Playable = context.playable;
+			const parent: Playable = createChild(context, 10);
+			const child: Playable = createChild(context, 10);
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			root.at(2).play(parent);
+
+			root.reverse();
+			root.seek(7);
+
+			expect(parent.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("enters the preceding iteration after an exact backward seek", (): void => {
+			const context: PlayableTestContext = createContext(20);
+			const root: Playable = context.playable;
+			const parent: Playable = createChild(context, 5);
+			const child: Playable = createChild(context, 2);
+
+			root.addChild(parent);
+			parent.addChild(child);
+
+			parent.at(1).play(child);
+			root.at(2).loop(parent, { iterations: 3 });
+
+			root.reverse();
+			root.seek(12);
+
+			expect(parent.currentTime).toBe(0);
+			expect(child.state).toBe(PlaybackState.Stopped);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("discards pending reverse boundaries when seeking to another position", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 10);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.at(5).pause(child);
+
+			parent.reverse();
+			parent.seek(5);
+			parent.seek(8);
+
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("invalidates a pending reverse boundary when reconstruction triggers a seek", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(7);
+
+			child.once("seek", (): void => {
+				parent.seek(8);
+			});
+
+			advance(context.environment, 1000);
+
+			expect(parent.state).toBe(PlaybackState.Playing);
+			expect(parent.currentTime).toBe(8);
+			expect(child.state).toBe(PlaybackState.Finished);
+			expect(child.currentTime).toBe(5);
+		});
+
+		it("halts a pending reverse boundary when reconstruction pauses playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(7);
+
+			child.once("seek", (): void => {
+				parent.pause();
+			});
+
+			advance(context.environment, 1000);
+
+			expect(parent.state).toBe(PlaybackState.Paused);
+			expect(parent.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Paused);
+			expect(child.currentTime).toBe(5);
+		});
+
+		it("does not schedule a reverse boundary before the first child instruction", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(1);
+
+			advance(context.environment, 500);
+
+			expect(parent.currentTime).toBe(0.5);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+
+			advance(context.environment, 500);
+
+			expect(parent.state).toBe(PlaybackState.Finished);
+			expect(child.state).toBe(PlaybackState.Stopped);
+		});
 	});
 
 	describe("reverse seeking", (): void => {

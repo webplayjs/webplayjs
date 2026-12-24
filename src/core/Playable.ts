@@ -213,6 +213,8 @@ export class Playable {
 	 * Positions outside the playback duration are clamped.
 	 * Scheduled child playback is reconstructed at the destination.
 	 * Independent playback is preserved when the destination belongs to the same instruction.
+	 *  During reverse playback, the destination state is preserved until
+	 * natural timeline traversal resumes.
 	 *
 	 * @param time - The target timeline position.
 	 */
@@ -228,6 +230,8 @@ export class Playable {
 	 * Independent playback is preserved when the destination belongs to the same instruction.
 	 * Triggers at the destination are executed during active playback
 	 * or when seeking to the initial position.
+	 * During reverse playback, the destination state is preserved until
+	 * natural timeline traversal resumes.
 	 *
 	 * @param time - The target timeline position in milliseconds.
 	 * @throws {RangeError} If the provided time is not finite.
@@ -546,6 +550,7 @@ export class Playable {
 	private pauseAllRequested: boolean = false;
 	private notificationGeneration: symbol = Symbol();
 	private reverseBoundaries: readonly (readonly [number, readonly Playable[]])[] | null = null;
+	private pendingReverseBoundary: boolean = false;
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
@@ -589,6 +594,7 @@ export class Playable {
 		this.pendingInitialPosition = null;
 		this.traversalGeneration = Symbol();
 		this.pendingInitialChildCommandsOnly = false;
+		this.pendingReverseBoundary = false;
 	}
 
 	private get hasInheritedForcedPause(): boolean {
@@ -817,6 +823,19 @@ export class Playable {
 		naturalTraversal: boolean = false
 	): void {
 		const resolveBefore: boolean = naturalTraversal && backward && position > INITIAL_TIME;
+
+		if (!naturalTraversal && backward && position > INITIAL_TIME && this.childTracks.size > EMPTY_SIZE) {
+			const boundary: readonly [number, readonly Playable[]] | undefined = this.getReverseBoundary(
+				position,
+				true
+			);
+
+			if (boundary !== undefined) {
+				const [boundaryTime]: readonly [number, readonly Playable[]] = boundary;
+
+				this.pendingReverseBoundary = boundaryTime === position;
+			}
+		}
 
 		for (const [child, track] of this.childTracks) {
 			const resolution: ChildPlaybackResolution = resolveBefore
@@ -1067,7 +1086,7 @@ export class Playable {
 
 		Playable.updateStartedPlayables(transitions);
 
-		this.update(undefined, timestamp);
+		this.update(undefined, sourceTimestamp);
 	}
 
 	private stopAt(all: boolean, timestamp?: number): void {
@@ -1254,6 +1273,16 @@ export class Playable {
 			return;
 		}
 
+		if (this.pendingReverseBoundary && elapsedTime === undefined) {
+			this.refreshDeadline();
+
+			return;
+		}
+
+		if (elapsedTime !== undefined) {
+			this.positionSnapshot = null;
+		}
+
 		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
 		const time: number = Math.max(INITIAL_TIME, elapsedTime ?? this.clock.getTimeAt(sourceTimestamp));
 
@@ -1302,6 +1331,23 @@ export class Playable {
 						initialTimestamp + visit.elapsedTime * direction,
 						childCommandsOnly
 					) ||
+					this.haltAfterVisit
+				) {
+					return false;
+				}
+			}
+
+			if (this.pendingReverseBoundary) {
+				this.pendingReverseBoundary = false;
+
+				const visit: TimelineVisit = {
+					position: this.traversedPosition,
+					elapsedTime: this.getElapsedTimeForPosition(this.traversedPosition),
+					entries: []
+				};
+
+				if (
+					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime * direction, true) ||
 					this.haltAfterVisit
 				) {
 					return false;
@@ -1909,6 +1955,8 @@ export class Playable {
 
 		if (this.pendingInitialPosition !== null) {
 			nextTime = this.getElapsedTimeForPosition(this.pendingInitialPosition);
+		} else if (this.pendingReverseBoundary) {
+			nextTime = this.getElapsedTimeForPosition(this.traversedPosition);
 		} else if (this.clock.isBackward) {
 			nextTime = this.traversal.getPreviousDeadline(
 				this.traversedPosition,
@@ -1934,6 +1982,7 @@ export class Playable {
 
 		if (
 			this.pendingInitialPosition === null &&
+			!this.pendingReverseBoundary &&
 			this.childTracks.size > EMPTY_SIZE &&
 			this.traversedPosition.isReversed !== this.clock.isBackward
 		) {
