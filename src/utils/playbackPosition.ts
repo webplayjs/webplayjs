@@ -12,9 +12,15 @@ const REVERSE_MODE: LoopMode = "reverse";
 const PING_PONG_MODE: LoopMode = "pingPong";
 const NORMAL_MODE: LoopMode = "normal";
 
-const isReverseIteration = (mode: LoopMode, iterationIndex: number): boolean => {
-	return mode === REVERSE_MODE || (mode === PING_PONG_MODE && iterationIndex % DIRECTION_PERIOD === REVERSE_PARITY);
-};
+/**
+ * Determines whether a playback iteration proceeds backwards.
+ *
+ * @param mode - The configured playback direction mode.
+ * @param iterationIndex - The zero-based iteration index.
+ * @returns Whether the iteration is reversed.
+ */
+export const isReverseIteration = (mode: LoopMode, iterationIndex: number): boolean =>
+	mode === REVERSE_MODE || (mode === PING_PONG_MODE && iterationIndex % DIRECTION_PERIOD === REVERSE_PARITY);
 
 /**
  * Validates the number of playback iterations.
@@ -158,5 +164,53 @@ export const resolveSeekPosition = (
 	return {
 		...position,
 		isReversed: isReverseIteration(mode, position.iterationIndex)
+	};
+};
+
+/**
+ * Calculates the accumulated playback time corresponding to a timeline position.
+ *
+ * @param position - The effective playback position.
+ * @param duration - The duration of a single iteration in milliseconds.
+ * @returns The accumulated playback time in milliseconds.
+ */
+export const getPlaybackElapsedTime = (position: PlaybackPosition, duration: number): number => {
+	const iterationTime: number = position.isReversed ? duration - position.position : position.position;
+
+	return position.iterationIndex * duration + iterationTime;
+};
+
+/**
+ * Resolves a timeline position while traversing accumulated playback time backwards.
+ *
+ * An exact iteration boundary belongs to the preceding iteration, preserving
+ * its terminal position without changing the configured playback direction.
+ *
+ * @param elapsedTime - The accumulated playback time in milliseconds.
+ * @param duration - The duration of an individual iteration in milliseconds.
+ * @param iterations - The total number of iterations.
+ * @param mode - The configured playback direction.
+ * @returns The resolved playback position for backward traversal.
+ * @throws {RangeError} If the provided temporal values or iterations are invalid.
+ */
+export const resolveBackwardPlaybackPosition = (
+	elapsedTime: number,
+	duration: number,
+	iterations: number,
+	mode: LoopMode
+): PlaybackPosition => {
+	const position: PlaybackPosition = resolvePlaybackPosition(elapsedTime, duration, iterations, mode);
+
+	if (position.iterationIndex === FIRST_ITERATION || elapsedTime !== position.iterationIndex * duration) {
+		return position;
+	}
+
+	const iterationIndex: number = position.iterationIndex - ITERATION_INCREMENT;
+	const isReversed: boolean = isReverseIteration(mode, iterationIndex);
+
+	return {
+		position: isReversed ? INITIAL_TIME : duration,
+		iterationIndex,
+		isReversed
 	};
 };
