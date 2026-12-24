@@ -8,6 +8,7 @@ import { getPlaybackDuration, getPlaybackElapsedTime, isReverseIteration } from 
 const INITIAL_TIME: number = 0;
 const FIRST_ITERATION: number = 0;
 const ITERATION_INCREMENT: number = 1;
+const EMPTY_SIZE: number = 0;
 
 /**
  * Traverses programmed timeline positions across playback iterations.
@@ -34,6 +35,7 @@ export class TimelineTraversal {
 	 * @param registrationLimit - The greatest registration identifier eligible for traversal.
 	 * @param backward - Whether accumulated playback time is traversed backwards.
 	 * @param getPreviousBoundary - An optional lookup for additional reverse playback boundaries.
+	 * @param visitIterationBoundary - Whether entering an iteration requires a visit without registered actions.
 	 * @returns A generator of temporal visits in traversal order.
 	 */
 	public *getVisits(
@@ -43,7 +45,8 @@ export class TimelineTraversal {
 		mode: LoopMode,
 		registrationLimit: number = this.timeline.lastRegistrationId,
 		backward: boolean = false,
-		getPreviousBoundary?: (time: number) => number | null
+		getPreviousBoundary?: (time: number) => number | null,
+		visitIterationBoundary: boolean = false
 	): Generator<TimelineVisit, void, unknown> {
 		const iterationStep: number = backward ? -ITERATION_INCREMENT : ITERATION_INCREMENT;
 
@@ -62,13 +65,13 @@ export class TimelineTraversal {
 			const to: number = iteration === current.iterationIndex ? current.position : finalPosition;
 
 			if (iteration !== previous.iterationIndex) {
-				yield* this.groupEntries(
-					this.timeline.getEntriesAt(from),
-					iteration,
-					isReversed,
-					duration,
-					registrationLimit
-				);
+				const entries: TimelineEntry[] = this.timeline
+					.getEntriesAt(from)
+					.filter((entry): boolean => entry.id <= registrationLimit);
+
+				if (entries.length > EMPTY_SIZE || visitIterationBoundary) {
+					yield this.createVisit(from, iteration, isReversed, duration, entries);
+				}
 			}
 
 			const visits: Generator<TimelineVisit, void, unknown> = this.groupEntries(

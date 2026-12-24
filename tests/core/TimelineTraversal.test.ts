@@ -298,6 +298,48 @@ describe("TimelineTraversal", (): void => {
 
 			expect(visits.map((visit) => visit.entries.length)).toEqual([0, 1, 0, 1, 0]);
 		});
+
+		it("visits empty iteration boundaries when explicitly requested", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+
+			const previous: PlaybackPosition = {
+				position: 4000,
+				iterationIndex: 0,
+				isReversed: false
+			};
+
+			const current: PlaybackPosition = {
+				position: 1000,
+				iterationIndex: 1,
+				isReversed: false
+			};
+
+			const visits: TimelineVisit[] = Array.from(
+				traversal.getVisits(
+					previous,
+					current,
+					5000,
+					"normal",
+					timeline.lastRegistrationId,
+					false,
+					undefined,
+					true
+				)
+			);
+
+			expect(visits).toEqual([
+				{
+					position: {
+						position: 0,
+						iterationIndex: 1,
+						isReversed: false
+					},
+					elapsedTime: 5000,
+					entries: []
+				}
+			]);
+		});
 	});
 
 	describe("getNextDeadline", (): void => {
