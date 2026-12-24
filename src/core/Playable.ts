@@ -62,6 +62,10 @@ const REVERSE_MODE: LoopMode = "reverse";
 const FORWARD_DIRECTION: number = 1;
 const BACKWARD_DIRECTION: number = -1;
 
+const INITIAL_INDEX: number = 0;
+const INDEX_INCREMENT: number = 1;
+const BINARY_SEARCH_DIVISOR: number = 2;
+
 /**
  * Coordinates the temporal execution of a playable.
  */
@@ -500,6 +504,7 @@ export class Playable {
 	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(this.timeline);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
+	private readonly childPlayables: Set<Playable> = new Set<Playable>();
 	private readonly coordinator: PlaybackCoordinator;
 	private readonly timelineRegistrationPositions: WeakMap<TimelineEntry, TimelineRegistrationPosition> =
 		new WeakMap();
@@ -538,9 +543,9 @@ export class Playable {
 
 	private parentPlayable: Playable | null = null;
 	private parentInstructionId: number | null = null;
-	private readonly childPlayables: Set<Playable> = new Set<Playable>();
 	private pauseAllRequested: boolean = false;
 	private notificationGeneration: symbol = Symbol();
+	private reverseBoundaries: readonly (readonly [number, readonly Playable[]])[] | null = null;
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
@@ -555,7 +560,9 @@ export class Playable {
 			return this.activeVisit.position;
 		}
 
-		return this.resolvePositionAt(Math.max(INITIAL_TIME, this.clock.getTimeAt(timestamp)));
+		const sourceTimestamp: number | undefined = timestamp ?? this.coordinator.evaluationTimestamp ?? undefined;
+
+		return this.resolvePositionAt(Math.max(INITIAL_TIME, this.clock.getTimeAt(sourceTimestamp)));
 	}
 
 	private resolvePositionAt(elapsedTime: number): PlaybackPosition {
@@ -685,7 +692,7 @@ export class Playable {
 					reconstructionTimestamp,
 					reconstructionNotifications,
 					traversalStart.isReversed,
-					!traversalStart.isReversed || traversalStart.position === INITIAL_TIME
+					true
 				);
 			}
 
@@ -807,14 +814,16 @@ export class Playable {
 		timestamp: number,
 		notifications: (() => void)[],
 		backward: boolean = false,
-		includeCurrent: boolean = true
+		naturalTraversal: boolean = false
 	): void {
-		for (const [child, track] of this.childTracks) {
-			const resolution: ChildPlaybackResolution = includeCurrent
-				? track.resolveAt(position)
-				: track.resolveBefore(position);
+		const resolveBefore: boolean = naturalTraversal && backward && position > INITIAL_TIME;
 
-			this.reconstructChildTrack(child, resolution, timestamp, notifications, backward);
+		for (const [child, track] of this.childTracks) {
+			const resolution: ChildPlaybackResolution = resolveBefore
+				? track.resolveBefore(position)
+				: track.resolveAt(position);
+
+			this.reconstructChildTrack(child, resolution, timestamp, notifications, backward, naturalTraversal);
 		}
 	}
 
@@ -824,6 +833,7 @@ export class Playable {
 		timestamp: number,
 		notifications: (() => void)[],
 		backward: boolean = false,
+		naturalTraversal: boolean = false,
 		stopContext?: StopPlaybackContext
 	): void {
 		if (
@@ -842,7 +852,51 @@ export class Playable {
 			stopContext.reconstructed = true;
 		}
 
-		child.reconstructPlaybackState(resolution.state, childTimestamp, notifications, backward, stopContext);
+		child.reconstructPlaybackState(
+			resolution.state,
+			childTimestamp,
+			notifications,
+			backward,
+			naturalTraversal,
+			stopContext
+		);
+	}
+
+	private reconstructReverseBoundary(position: number, timestamp: number): void {
+		const boundary: readonly [number, readonly Playable[]] | undefined = this.getReverseBoundary(position, true);
+
+		if (boundary === undefined) {
+			return;
+		}
+
+		const [boundaryTime, children]: readonly [number, readonly Playable[]] = boundary;
+
+		if (boundaryTime !== position) {
+			return;
+		}
+
+		const notifications: (() => void)[] = [];
+		const transitions: PlaybackTransition[] = [];
+
+		for (const child of children) {
+			const track: ChildPlaybackTrack = this.childTracks.get(child) as ChildPlaybackTrack;
+
+			const resolution: ChildPlaybackResolution =
+				position === INITIAL_TIME ? track.resolveAt(position) : track.resolveBefore(position);
+
+			this.reconstructChildTrack(child, resolution, timestamp, notifications, true, true);
+
+			const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
+
+			child.reconcilePlayback(transitions, child.hasInheritedForcedPause, childTimestamp);
+		}
+
+		for (const transition of transitions) {
+			notifications.push(transition.playable.createPlaybackNotification(transition.event));
+		}
+
+		Playable.dispatchPlaybackNotifications(notifications);
+		Playable.updateStartedPlayables(transitions);
 	}
 
 	private reconstructPlaybackState(
@@ -850,6 +904,7 @@ export class Playable {
 		timestamp: number,
 		notifications: (() => void)[],
 		backward: boolean,
+		naturalTraversal: boolean,
 		stopContext?: StopPlaybackContext
 	): void {
 		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
@@ -914,7 +969,8 @@ export class Playable {
 				state.position.position,
 				timestamp,
 				notifications,
-				state.position.isReversed !== this.clock.isBackward
+				state.position.isReversed !== this.clock.isBackward,
+				naturalTraversal
 			);
 		}
 
@@ -1050,6 +1106,8 @@ export class Playable {
 				} else {
 					playable.childTracks.set(child, track);
 				}
+
+				playable.reverseBoundaries = null;
 			}
 
 			playable.childTrackEndTime = update.childTrackEndTime;
@@ -1205,13 +1263,30 @@ export class Playable {
 			}
 
 			if (this.timeline.hasExecutableActions) {
+				const getPreviousBoundary: ((time: number) => number | null) | undefined =
+					this.childTracks.size === EMPTY_SIZE
+						? undefined
+						: (time: number): number | null => {
+								const boundary: readonly [number, readonly Playable[]] | undefined =
+									this.getReverseBoundary(time);
+
+								if (boundary === undefined) {
+									return null;
+								}
+
+								const [boundaryTime]: readonly [number, readonly Playable[]] = boundary;
+
+								return boundaryTime;
+							};
+
 				for (const visit of this.traversal.getVisits(
 					this.traversedPosition,
 					targetPosition,
 					this.durationTime,
 					this.playbackMode,
 					registrationLimit,
-					backward
+					backward,
+					getPreviousBoundary
 				)) {
 					if (
 						!this.executeTimelineVisit(
@@ -1452,6 +1527,7 @@ export class Playable {
 					timestamp,
 					context.notifications,
 					false,
+					false,
 					context
 				);
 			} else if (all || !child.independent) {
@@ -1476,6 +1552,7 @@ export class Playable {
 		this.events.clear();
 		this.timeline.clear();
 		this.childTracks.clear();
+		this.reverseBoundaries = null;
 		this.childTrackEndTime = INITIAL_TIME;
 		this.parentInstructionId = null;
 
@@ -1579,6 +1656,18 @@ export class Playable {
 				: undefined;
 
 		try {
+			if (
+				executeChildCommands &&
+				visit.position.isReversed !== this.clock.isBackward &&
+				this.childTracks.size > EMPTY_SIZE
+			) {
+				this.reconstructReverseBoundary(visit.position.position, timestamp);
+
+				if (generation !== this.traversalGeneration) {
+					return false;
+				}
+			}
+
 			for (const entry of visit.entries) {
 				if (checkEligibility && !this.isTimelineEntryEligible(entry, visit.position)) {
 					continue;
@@ -1699,6 +1788,54 @@ export class Playable {
 		return Playable.prepareDurationUpdates(parent, parent.timeline.duration, new Map([[this, track]]));
 	}
 
+	private getReverseBoundary(
+		time: number,
+		includeCurrent: boolean = false
+	): readonly [number, readonly Playable[]] | undefined {
+		if (this.reverseBoundaries === null) {
+			const boundaries: Map<number, Playable[]> = new Map();
+
+			for (const [child, track] of this.childTracks) {
+				let boundary: number | null = track.getPreviousBoundary(track.endTime, true);
+
+				while (boundary !== null) {
+					let children: Playable[] | undefined = boundaries.get(boundary);
+
+					if (children === undefined) {
+						children = [];
+
+						boundaries.set(boundary, children);
+					}
+
+					children.push(child);
+
+					boundary = track.getPreviousBoundary(boundary);
+				}
+			}
+
+			this.reverseBoundaries = Array.from(boundaries.entries()).sort(([left], [right]): number => left - right);
+		}
+
+		let start: number = INITIAL_INDEX;
+		let end: number = this.reverseBoundaries.length;
+
+		while (start < end) {
+			const middle: number = Math.floor((start + end) / BINARY_SEARCH_DIVISOR);
+			const [boundaryTime]: readonly [number, readonly Playable[]] = this.reverseBoundaries[middle] as readonly [
+				number,
+				readonly Playable[]
+			];
+
+			if (boundaryTime < time || (includeCurrent && boundaryTime === time)) {
+				start = middle + INDEX_INCREMENT;
+			} else {
+				end = middle;
+			}
+		}
+
+		return this.reverseBoundaries[start - INDEX_INCREMENT];
+	}
+
 	private refreshDeadline(nextTick: boolean = false): void {
 		if (this.playbackState !== PlaybackState.Playing || this.isUpdating) {
 			return;
@@ -1723,6 +1860,27 @@ export class Playable {
 			this.cancelUpdate();
 
 			return;
+		}
+
+		if (
+			this.pendingInitialPosition === null &&
+			this.childTracks.size > EMPTY_SIZE &&
+			this.traversedPosition.isReversed !== this.clock.isBackward
+		) {
+			const boundary: readonly [number, readonly Playable[]] | undefined = this.getReverseBoundary(
+				this.traversedPosition.position
+			);
+
+			if (boundary !== undefined) {
+				const [position]: readonly [number, readonly Playable[]] = boundary;
+
+				const boundaryTime: number = this.getElapsedTimeForPosition({
+					...this.traversedPosition,
+					position
+				});
+
+				nextTime = this.clock.isBackward ? Math.max(nextTime, boundaryTime) : Math.min(nextTime, boundaryTime);
+			}
 		}
 
 		const timestamp: number = this.scheduler.currentTime;

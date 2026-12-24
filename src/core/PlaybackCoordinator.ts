@@ -50,6 +50,15 @@ export class PlaybackCoordinator {
 	}
 
 	/**
+	 * Returns the logical timestamp of the active playback evaluation.
+	 *
+	 * Returns null when no playback evaluation is in progress.
+	 */
+	public get evaluationTimestamp(): number | null {
+		return this.processingTimestamp;
+	}
+
+	/**
 	 * Schedules the next evaluation of a playable.
 	 *
 	 * Replaces any previously scheduled evaluation for the same playable.

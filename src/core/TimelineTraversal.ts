@@ -33,6 +33,7 @@ export class TimelineTraversal {
 	 * @param mode - The configured playback direction mode.
 	 * @param registrationLimit - The greatest registration identifier eligible for traversal.
 	 * @param backward - Whether accumulated playback time is traversed backwards.
+	 * @param getPreviousBoundary - An optional lookup for additional reverse playback boundaries.
 	 * @returns A generator of temporal visits in traversal order.
 	 */
 	public *getVisits(
@@ -41,7 +42,8 @@ export class TimelineTraversal {
 		duration: number,
 		mode: LoopMode,
 		registrationLimit: number = this.timeline.lastRegistrationId,
-		backward: boolean = false
+		backward: boolean = false,
+		getPreviousBoundary?: (time: number) => number | null
 	): Generator<TimelineVisit, void, unknown> {
 		const iterationStep: number = backward ? -ITERATION_INCREMENT : ITERATION_INCREMENT;
 
@@ -69,13 +71,41 @@ export class TimelineTraversal {
 				);
 			}
 
-			yield* this.groupEntries(
+			const visits: Generator<TimelineVisit, void, unknown> = this.groupEntries(
 				this.timeline.getEntriesBetween(from, to),
 				iteration,
 				isReversed,
 				duration,
 				registrationLimit
 			);
+
+			if (!traversesBackward || getPreviousBoundary === undefined) {
+				yield* visits;
+
+				continue;
+			}
+
+			let boundary: number | null = getPreviousBoundary(from);
+
+			for (const visit of visits) {
+				while (boundary !== null && boundary > visit.position.position) {
+					yield this.createVisit(boundary, iteration, isReversed, duration, []);
+
+					boundary = getPreviousBoundary(boundary);
+				}
+
+				if (boundary === visit.position.position) {
+					boundary = getPreviousBoundary(boundary);
+				}
+
+				yield visit;
+			}
+
+			while (boundary !== null && boundary >= to) {
+				yield this.createVisit(boundary, iteration, isReversed, duration, []);
+
+				boundary = getPreviousBoundary(boundary);
+			}
 		}
 	}
 
