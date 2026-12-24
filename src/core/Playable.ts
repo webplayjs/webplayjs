@@ -42,6 +42,7 @@ import {
 	getPlaybackElapsedTime,
 	normalizeIterations,
 	normalizeLoopMode,
+	resolveBackwardPlaybackPosition,
 	resolvePlaybackPosition,
 	resolveSeekPosition
 } from "@/utils/playbackPosition";
@@ -57,6 +58,9 @@ const EMPTY_SIZE: number = 0;
 
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
+
+const FORWARD_DIRECTION: number = 1;
+const BACKWARD_DIRECTION: number = -1;
 
 /**
  * Coordinates the temporal execution of a playable.
@@ -466,6 +470,7 @@ export class Playable {
 		}
 
 		child.synchronizePlayback();
+		child.restoreLocalDirection();
 	}
 
 	/**
@@ -563,7 +568,11 @@ export class Playable {
 			return position;
 		}
 
-		return resolvePlaybackPosition(elapsedTime, this.durationTime, this.iterations, this.playbackMode);
+		const resolve: typeof resolvePlaybackPosition = this.clock.isBackward
+			? resolveBackwardPlaybackPosition
+			: resolvePlaybackPosition;
+
+		return resolve(Math.max(INITIAL_TIME, elapsedTime), this.durationTime, this.iterations, this.playbackMode);
 	}
 
 	private resetTraversal(position: PlaybackPosition): void {
@@ -598,10 +607,11 @@ export class Playable {
 		const configurationChanged: boolean = this.playbackMode !== mode || this.iterations !== iterations;
 		const startsFromStopped: boolean = this.playbackIntent === PlaybackState.Stopped;
 		const startsFromFinished: boolean = this.playbackIntent === PlaybackState.Finished;
+		const wasBackward: boolean = this.clock.isBackward;
 
 		this.independent = options.independent ?? DEFAULT_INDEPENDENT;
 
-		if (this.playbackIntent === PlaybackState.Playing && !configurationChanged) {
+		if (this.playbackIntent === PlaybackState.Playing && !configurationChanged && !wasBackward) {
 			this.synchronizePlayback(timestamp);
 
 			return;
@@ -609,13 +619,19 @@ export class Playable {
 
 		const shouldReconstruct: boolean =
 			this.childTracks.size > EMPTY_SIZE &&
-			(startsFromFinished || (startsFromStopped && (this.initialStatePrepared || mode === REVERSE_MODE)));
+			(startsFromFinished ||
+				(startsFromStopped && (this.initialStatePrepared || mode === REVERSE_MODE)) ||
+				wasBackward ||
+				(configurationChanged &&
+					!startsFromStopped &&
+					this.getPlaybackPositionAt(timestamp).isReversed !== (mode === REVERSE_MODE)));
 
 		const reconstructionTimestamp: number | null = shouldReconstruct
 			? (timestamp ?? this.scheduler.currentTime)
 			: null;
 
-		const playbackTimestamp: number | undefined = reconstructionTimestamp ?? timestamp;
+		const playbackTimestamp: number | undefined =
+			reconstructionTimestamp ?? timestamp ?? (wasBackward ? this.scheduler.currentTime : undefined);
 
 		let traversalStart: PlaybackPosition | null = null;
 
@@ -635,7 +651,16 @@ export class Playable {
 			this.positionSnapshot = null;
 
 			traversalStart = resolvePlaybackPosition(elapsedTime, this.durationTime, iterations, mode);
+		} else if (wasBackward) {
+			const elapsedTime: number = Math.max(INITIAL_TIME, this.clock.getTimeAt(playbackTimestamp));
+
+			this.clock.seek(elapsedTime, playbackTimestamp);
+			this.positionSnapshot = null;
+
+			traversalStart = resolvePlaybackPosition(elapsedTime, this.durationTime, iterations, mode);
 		}
+
+		this.clock.setBackward(false, playbackTimestamp);
 
 		const wasPlaying: boolean = this.playbackState === PlaybackState.Playing;
 		const transitions: PlaybackTransition[] = [];
@@ -658,7 +683,9 @@ export class Playable {
 				this.reconstructChildTracks(
 					traversalStart.position,
 					reconstructionTimestamp,
-					reconstructionNotifications
+					reconstructionNotifications,
+					traversalStart.isReversed,
+					!traversalStart.isReversed || traversalStart.position === INITIAL_TIME
 				);
 			}
 
@@ -682,7 +709,7 @@ export class Playable {
 		Playable.updateStartedPlayables(transitions);
 
 		if (wasPlaying) {
-			this.update(undefined, timestamp);
+			this.update(undefined, playbackTimestamp);
 		}
 	}
 
@@ -694,7 +721,10 @@ export class Playable {
 				? this.getPlaybackPositionAt(sourceTimestamp).iterationIndex + ITERATION_INCREMENT
 				: this.iterations;
 
-		const finalTime: number = getPlaybackDuration(this.durationTime, finalIterations);
+		const finalTime: number =
+			!reconstructChildren && this.clock.isBackward
+				? INITIAL_TIME
+				: getPlaybackDuration(this.durationTime, finalIterations);
 
 		const alreadyFinished: boolean =
 			this.playbackState === PlaybackState.Finished && this.clock.currentTime === finalTime;
@@ -772,22 +802,30 @@ export class Playable {
 		Playable.emitPlaybackTransitions(transitions);
 	}
 
-	private reconstructChildTracks(position: number, timestamp: number, notifications: (() => void)[]): void {
+	private reconstructChildTracks(
+		position: number,
+		timestamp: number,
+		notifications: (() => void)[],
+		backward: boolean = false,
+		includeCurrent: boolean = true
+	): void {
 		for (const [child, track] of this.childTracks) {
-			this.reconstructChildTrack(child, track, position, timestamp, notifications);
+			const resolution: ChildPlaybackResolution = includeCurrent
+				? track.resolveAt(position)
+				: track.resolveBefore(position);
+
+			this.reconstructChildTrack(child, resolution, timestamp, notifications, backward);
 		}
 	}
 
 	private reconstructChildTrack(
 		child: Playable,
-		track: ChildPlaybackTrack,
-		position: number,
+		resolution: ChildPlaybackResolution,
 		timestamp: number,
 		notifications: (() => void)[],
+		backward: boolean = false,
 		stopContext?: StopPlaybackContext
 	): void {
-		const resolution: ChildPlaybackResolution = track.resolveAt(position);
-
 		if (
 			resolution.state.independent &&
 			child.independent &&
@@ -804,13 +842,14 @@ export class Playable {
 			stopContext.reconstructed = true;
 		}
 
-		child.reconstructPlaybackState(resolution.state, childTimestamp, notifications, stopContext);
+		child.reconstructPlaybackState(resolution.state, childTimestamp, notifications, backward, stopContext);
 	}
 
 	private reconstructPlaybackState(
 		state: ChildPlaybackState,
 		timestamp: number,
 		notifications: (() => void)[],
+		backward: boolean,
 		stopContext?: StopPlaybackContext
 	): void {
 		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
@@ -818,6 +857,7 @@ export class Playable {
 
 		this.clock.pause(timestamp);
 		this.cancelUpdate();
+		this.clock.setBackward(backward && !state.independent, timestamp);
 
 		this.playbackMode = state.mode;
 		this.iterations = state.iterations;
@@ -870,7 +910,12 @@ export class Playable {
 		if (stopContext !== undefined && !this.independent) {
 			this.stopChildrenAt(state.position.position, stopContext, false, timestamp);
 		} else {
-			this.reconstructChildTracks(state.position.position, timestamp, notifications);
+			this.reconstructChildTracks(
+				state.position.position,
+				timestamp,
+				notifications,
+				state.position.isReversed !== this.clock.isBackward
+			);
 		}
 
 		this.refreshDeadline();
@@ -900,7 +945,12 @@ export class Playable {
 		const transitions: PlaybackTransition[] = [];
 
 		if (this.childTracks.size > EMPTY_SIZE) {
-			this.reconstructChildTracks(position.position, sourceTimestamp, notifications);
+			this.reconstructChildTracks(
+				position.position,
+				sourceTimestamp,
+				notifications,
+				position.isReversed !== this.clock.isBackward
+			);
 
 			this.reconcileChildrenPlayback(transitions, this.hasInheritedForcedPause, sourceTimestamp);
 
@@ -1115,7 +1165,9 @@ export class Playable {
 	private evaluatePlayback(elapsedTime: number, timestamp: number): boolean {
 		const targetPosition: PlaybackPosition = this.resolvePositionAt(elapsedTime);
 		const registrationLimit: number = this.timeline.lastRegistrationId;
-		const initialTimestamp: number = timestamp - elapsedTime;
+		const backward: boolean = this.clock.isBackward;
+		const direction: number = backward ? BACKWARD_DIRECTION : FORWARD_DIRECTION;
+		const initialTimestamp: number = this.clock.getTimestampFor(INITIAL_TIME, timestamp);
 
 		this.isUpdating = true;
 		this.haltAfterVisit = false;
@@ -1140,7 +1192,12 @@ export class Playable {
 					: initialVisit;
 
 				if (
-					!this.executeTimelineVisit(visit, false, initialTimestamp + visit.elapsedTime, childCommandsOnly) ||
+					!this.executeTimelineVisit(
+						visit,
+						false,
+						initialTimestamp + visit.elapsedTime * direction,
+						childCommandsOnly
+					) ||
 					this.haltAfterVisit
 				) {
 					return false;
@@ -1153,10 +1210,16 @@ export class Playable {
 					targetPosition,
 					this.durationTime,
 					this.playbackMode,
-					registrationLimit
+					registrationLimit,
+					backward
 				)) {
 					if (
-						!this.executeTimelineVisit(visit, true, initialTimestamp + visit.elapsedTime, true) ||
+						!this.executeTimelineVisit(
+							visit,
+							true,
+							initialTimestamp + visit.elapsedTime * direction,
+							true
+						) ||
 						this.haltAfterVisit
 					) {
 						return false;
@@ -1172,8 +1235,12 @@ export class Playable {
 			this.haltAfterVisit = false;
 		}
 
-		if (elapsedTime >= this.playbackDurationTime) {
-			this.finishPlayback(initialTimestamp + this.playbackDurationTime, false);
+		const completed: boolean = backward ? elapsedTime === INITIAL_TIME : elapsedTime >= this.playbackDurationTime;
+
+		if (completed) {
+			const finalTime: number = backward ? INITIAL_TIME : this.playbackDurationTime;
+
+			this.finishPlayback(initialTimestamp + finalTime * direction, false);
 		}
 
 		return true;
@@ -1329,6 +1396,25 @@ export class Playable {
 		Playable.updateStartedPlayables(transitions);
 	}
 
+	private restoreLocalDirection(): void {
+		if (!this.clock.isBackward) {
+			return;
+		}
+
+		const timestamp: number = this.scheduler.currentTime;
+		const elapsedTime: number = Math.max(INITIAL_TIME, this.clock.getTimeAt(timestamp));
+
+		this.clock.setBackward(false, timestamp);
+		this.clock.seek(elapsedTime, timestamp);
+
+		const position: PlaybackPosition = this.resolvePositionAt(elapsedTime);
+
+		this.positionSnapshot = position;
+		this.resetTraversal(position);
+
+		this.refreshDeadline();
+	}
+
 	private stopPlayback(context: StopPlaybackContext, all: boolean, timestamp: number): void {
 		this.initialStatePrepared = true;
 
@@ -1360,7 +1446,14 @@ export class Playable {
 			const track: ChildPlaybackTrack | undefined = all ? undefined : this.childTracks.get(child);
 
 			if (track !== undefined) {
-				this.reconstructChildTrack(child, track, position, timestamp, context.notifications, context);
+				this.reconstructChildTrack(
+					child,
+					track.resolveAt(position),
+					timestamp,
+					context.notifications,
+					false,
+					context
+				);
 			} else if (all || !child.independent) {
 				const childTimestamp: number =
 					child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
@@ -1376,6 +1469,7 @@ export class Playable {
 
 	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
 		this.clock.stop();
+		this.clock.setBackward(false);
 		this.cancelUpdate();
 
 		this.notificationGeneration = Symbol();
@@ -1413,6 +1507,7 @@ export class Playable {
 			if (cascade) {
 				child.clearBranch(true, transitions);
 			} else {
+				child.restoreLocalDirection();
 				child.reconcilePlayback(transitions, false);
 			}
 		}
@@ -1477,7 +1572,7 @@ export class Playable {
 		this.traversedPosition = visit.position;
 
 		const executeChild: TimelineChildActionHandler | undefined =
-			executeChildCommands && !visit.position.isReversed
+			executeChildCommands && visit.position.isReversed === this.clock.isBackward
 				? (action, id): void => {
 						this.executeChildAction(action, id, timestamp);
 					}
@@ -1609,15 +1704,20 @@ export class Playable {
 			return;
 		}
 
-		const nextTime: number | null =
-			this.pendingInitialPosition === null
-				? this.traversal.getNextDeadline(
-						this.traversedPosition,
-						this.durationTime,
-						this.iterations,
-						this.playbackMode
-					)
-				: this.getElapsedTimeForPosition(this.pendingInitialPosition);
+		let nextTime: number | null;
+
+		if (this.pendingInitialPosition !== null) {
+			nextTime = this.getElapsedTimeForPosition(this.pendingInitialPosition);
+		} else if (this.clock.isBackward) {
+			nextTime = this.traversal.getPreviousDeadline(this.traversedPosition, this.durationTime, this.playbackMode);
+		} else {
+			nextTime = this.traversal.getNextDeadline(
+				this.traversedPosition,
+				this.durationTime,
+				this.iterations,
+				this.playbackMode
+			);
+		}
 
 		if (nextTime === null) {
 			this.cancelUpdate();
@@ -1645,22 +1745,25 @@ export class Playable {
 			return true;
 		}
 
-		if (
-			registration.generation !== this.traversalGeneration ||
-			position.iterationIndex > registration.position.iterationIndex
-		) {
+		const backward: boolean = this.clock.isBackward;
+		const direction: number = backward ? BACKWARD_DIRECTION : FORWARD_DIRECTION;
+
+		const iterationDelta: number = (position.iterationIndex - registration.position.iterationIndex) * direction;
+
+		if (registration.generation !== this.traversalGeneration || iterationDelta > INITIAL_TIME) {
 			this.timelineRegistrationPositions.delete(entry);
 
 			return true;
 		}
 
-		if (position.iterationIndex < registration.position.iterationIndex) {
+		if (iterationDelta < INITIAL_TIME) {
 			return false;
 		}
 
-		const eligible: boolean = position.isReversed
-			? position.position < registration.position.position
-			: position.position > registration.position.position;
+		const eligible: boolean =
+			position.isReversed !== backward
+				? position.position < registration.position.position
+				: position.position > registration.position.position;
 
 		if (eligible) {
 			this.timelineRegistrationPositions.delete(entry);

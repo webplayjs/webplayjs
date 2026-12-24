@@ -675,7 +675,264 @@ describe("Playable", (): void => {
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(scheduler.size).toBe(0);
 		});
+
+		it("reverses scheduled child playback without changing its configuration", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+
+			expect(child.currentTime).toBe(8);
+			expect(child.state).toBe(PlaybackState.Playing);
+			expect(child.playbackDuration).toBe(8);
+
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.currentTime).toBe(5);
+			expect(child.playbackDuration).toBe(8);
+		});
+
+		it("executes scheduled child triggers in backward traversal order", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+			const order: string[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			child.at(6, (): void => {
+				order.push("six");
+			});
+
+			child.at(4, (): void => {
+				order.push("four:first");
+			});
+
+			child.at(4, (): void => {
+				order.push("four:second");
+			});
+
+			parent.reverse();
+			advance(context.environment, 5000);
+
+			expect(order).toEqual(["six", "four:first", "four:second"]);
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("traverses a scheduled reverse child in ascending timeline order", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).reverse(child);
+
+			parent.reverse();
+			advance(context.environment, 3000);
+
+			expect(parent.currentTime).toBe(7);
+			expect(child.currentTime).toBe(3);
+			expect(child.playbackDuration).toBe(8);
+		});
+
+		it("traverses scheduled child iterations backwards", (): void => {
+			const context: PlayableTestContext = createContext(9);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 3);
+
+			let visits: number = 0;
+
+			parent.addChild(child);
+			parent.at(0).loop(child, {
+				iterations: 3
+			});
+
+			child.at(1, (): void => {
+				visits++;
+			});
+
+			parent.reverse();
+			advance(context.environment, 7000);
+
+			expect(parent.currentTime).toBe(2);
+			expect(child.currentTime).toBe(2);
+			expect(child.playbackDuration).toBe(9);
+			expect(visits).toBe(2);
+		});
+
+		it("preserves forward progression for independent scheduled children", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(0).loop(child, {
+				independent: true
+			});
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			expect(parent.currentTime).toBe(8);
+			expect(child.currentTime).toBe(2);
+			expect(child.isIndependent).toBe(true);
+		});
+
+		it("restores local forward progression when playing a backward child directly", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			expect(child.currentTime).toBe(6);
+
+			child.play();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(7);
+			expect(parent.currentTime).toBe(7);
+		});
+
+		it("reconstructs scheduled children when changing playback direction", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.play();
+			advance(context.environment, 5000);
+
+			expect(child.currentTime).toBe(3);
+
+			parent.reverse();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(2);
+
+			parent.play();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(3);
+		});
+
+		it("preserves inherited backward progression when resuming reverse playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			parent.pause();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(6);
+			expect(child.state).toBe(PlaybackState.Paused);
+
+			parent.reverse();
+			advance(context.environment, 1000);
+
+			expect(child.currentTime).toBe(5);
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("preserves backward child progression after seeking", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			parent.seek(5);
+			advance(context.environment, 1000);
+
+			expect(parent.currentTime).toBe(4);
+			expect(child.currentTime).toBe(2);
+		});
+
+		it("restores local progression when removing a backward child", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			parent.removeChild(child);
+			advance(context.environment, 1000);
+
+			expect(child.parent).toBeNull();
+			expect(child.currentTime).toBe(7);
+			expect(child.state).toBe(PlaybackState.Playing);
+		});
+
+		it("reaches the initial accumulated position during backward child playback", (): void => {
+			const context: PlayableTestContext = createContext(5);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 5);
+
+			parent.addChild(child);
+			parent.at(0).play(child);
+
+			parent.reverse();
+			advance(context.environment, 6000);
+
+			expect(parent.state).toBe(PlaybackState.Finished);
+			expect(parent.currentTime).toBe(0);
+			expect(child.currentTime).toBe(0);
+		});
+
+		it("respects registration positions during backward child playback", (): void => {
+			const context: PlayableTestContext = createContext(10);
+			const parent: Playable = context.playable;
+			const child: Playable = createChild(context, 8);
+			const visits: number[] = [];
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+			parent.reverse();
+			advance(context.environment, 2000);
+
+			child.at(7, (): void => {
+				visits.push(7);
+			});
+
+			child.at(6, (): void => {
+				visits.push(6);
+			});
+
+			child.at(5, (): void => {
+				visits.push(5);
+			});
+
+			advance(context.environment, 2000);
+
+			expect(visits).toEqual([5]);
+			expect(child.currentTime).toBe(4);
+		});
 	});
+
 	describe("loop", (): void => {
 		it("repeats indefinitely by default", (): void => {
 			const { playable, scheduler, environment }: PlayableTestContext = createContext();
