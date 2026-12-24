@@ -22,6 +22,7 @@ import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 import type { PlaybackTransition } from "@/interfaces/PlaybackTransition";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { StopPlaybackContext } from "@/interfaces/StopPlaybackContext";
 import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
@@ -169,6 +170,9 @@ export class Playable {
 	 * Stops playback and restores the initial timeline position.
 	 *
 	 * Dependent descendants are stopped by default.
+	 * Scheduled child playback is reconstructed at the initial position.
+	 * Independent playback belonging to the same instruction is preserved.
+	 * When all is enabled, every descendant is stopped without reconstruction.
 	 * Initial triggers are executed for playables that transition to the stopped state.
 	 *
 	 * @param options - The scope of the stop operation.
@@ -740,30 +744,47 @@ export class Playable {
 
 	private reconstructChildTracks(position: number, timestamp: number, notifications: (() => void)[]): void {
 		for (const [child, track] of this.childTracks) {
-			const resolution: ChildPlaybackResolution = track.resolveAt(position);
-
-			if (
-				resolution.state.independent &&
-				child.independent &&
-				child.parentInstructionId === resolution.instructionId
-			) {
-				continue;
-			}
-
-			const childTimestamp: number = child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
-
-			child.parentInstructionId = resolution.instructionId;
-
-			child.reconstructPlaybackState(resolution.state, childTimestamp, notifications);
+			this.reconstructChildTrack(child, track, position, timestamp, notifications);
 		}
+	}
+
+	private reconstructChildTrack(
+		child: Playable,
+		track: ChildPlaybackTrack,
+		position: number,
+		timestamp: number,
+		notifications: (() => void)[],
+		stopContext?: StopPlaybackContext
+	): void {
+		const resolution: ChildPlaybackResolution = track.resolveAt(position);
+
+		if (
+			resolution.state.independent &&
+			child.independent &&
+			child.parentInstructionId === resolution.instructionId
+		) {
+			return;
+		}
+
+		const childTimestamp: number = child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
+
+		child.parentInstructionId = resolution.instructionId;
+
+		if (stopContext !== undefined) {
+			stopContext.reconstructed = true;
+		}
+
+		child.reconstructPlaybackState(resolution.state, childTimestamp, notifications, stopContext);
 	}
 
 	private reconstructPlaybackState(
 		state: ChildPlaybackState,
 		timestamp: number,
-		notifications: (() => void)[]
+		notifications: (() => void)[],
+		stopContext?: StopPlaybackContext
 	): void {
 		const previousPosition: number = this.getPlaybackPositionAt(timestamp).position;
+		const previousIntent: PlaybackState = this.playbackIntent;
 
 		this.clock.pause(timestamp);
 		this.cancelUpdate();
@@ -788,20 +809,39 @@ export class Playable {
 			}
 		}
 
-		notifications.push(
-			this.createPlaybackNotification(
-				"seek",
-				toSeconds(state.position.position),
-				toSeconds(previousPosition),
-				false
-			)
-		);
+		if (
+			stopContext !== undefined &&
+			state.state === PlaybackState.Stopped &&
+			previousIntent !== PlaybackState.Stopped
+		) {
+			stopContext.transitions.push({
+				playable: this,
+				event: "stop",
+				timestamp
+			});
+
+			notifications.push(this.createPlaybackNotification("stop"));
+		} else {
+			notifications.push(
+				this.createPlaybackNotification(
+					"seek",
+					toSeconds(state.position.position),
+					toSeconds(previousPosition),
+					false
+				)
+			);
+		}
 
 		if (this.notifiedPlaybackDurationTime !== this.playbackDurationTime) {
 			notifications.push(this.createDurationChangeNotification());
 		}
 
-		this.reconstructChildTracks(state.position.position, timestamp, notifications);
+		if (stopContext !== undefined && !this.independent) {
+			this.stopChildrenAt(state.position.position, stopContext, false, timestamp);
+		} else {
+			this.reconstructChildTracks(state.position.position, timestamp, notifications);
+		}
+
 		this.refreshDeadline();
 	}
 
@@ -848,19 +888,37 @@ export class Playable {
 	}
 
 	private stopAt(all: boolean, timestamp?: number): void {
-		const transitions: PlaybackTransition[] = [];
+		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
 
-		this.stopPlayback(transitions, all, timestamp);
+		const context: StopPlaybackContext = {
+			transitions: [],
+			notifications: [],
+			reconstructed: false
+		};
 
-		const executions: (() => void)[] = transitions.map((transition): (() => void) =>
+		this.stopPlayback(context, all, sourceTimestamp);
+
+		const executions: (() => void)[] = context.transitions.map((transition): (() => void) =>
 			transition.playable.createPointExecution(transition.playable.traversedPosition, transition.timestamp)
 		);
 
-		Playable.emitPlaybackTransitions(transitions);
+		const reconciliations: PlaybackTransition[] = [];
+
+		if (context.reconstructed) {
+			this.reconcileChildrenPlayback(reconciliations, this.hasInheritedForcedPause, sourceTimestamp);
+
+			for (const transition of reconciliations) {
+				context.notifications.push(transition.playable.createPlaybackNotification(transition.event));
+			}
+		}
+
+		Playable.dispatchPlaybackNotifications(context.notifications);
 
 		for (const execute of executions) {
 			execute();
 		}
+
+		Playable.updateStartedPlayables(reconciliations);
 	}
 
 	private applyDuration(duration: number, playbackDuration: number): void {
@@ -1230,7 +1288,7 @@ export class Playable {
 		Playable.updateStartedPlayables(transitions);
 	}
 
-	private stopPlayback(transitions: PlaybackTransition[], all: boolean, timestamp?: number): void {
+	private stopPlayback(context: StopPlaybackContext, all: boolean, timestamp: number): void {
 		if (all) {
 			this.pauseAllRequested = false;
 		}
@@ -1242,18 +1300,33 @@ export class Playable {
 
 			this.seekPlayback(INITIAL_TIME, timestamp);
 
-			transitions.push({
+			context.transitions.push({
 				playable: this,
 				event: "stop",
 				timestamp
 			});
+
+			context.notifications.push(this.createPlaybackNotification("stop"));
 		}
 
-		for (const child of this.childPlayables) {
-			if (all || !child.independent) {
-				const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
+		this.stopChildrenAt(INITIAL_TIME, context, all, timestamp);
+	}
 
-				child.stopPlayback(transitions, all, childTimestamp);
+	private stopChildrenAt(position: number, context: StopPlaybackContext, all: boolean, timestamp: number): void {
+		for (const child of this.childPlayables) {
+			const track: ChildPlaybackTrack | undefined = all ? undefined : this.childTracks.get(child);
+
+			if (track !== undefined) {
+				this.reconstructChildTrack(child, track, position, timestamp, context.notifications, context);
+			} else if (all || !child.independent) {
+				const childTimestamp: number =
+					child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
+
+				if (all) {
+					child.parentInstructionId = null;
+				}
+
+				child.stopPlayback(context, all, childTimestamp);
 			}
 		}
 	}
