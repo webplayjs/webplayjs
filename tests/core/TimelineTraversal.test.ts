@@ -252,6 +252,52 @@ describe("TimelineTraversal", (): void => {
 
 			expect(summarizeVisits(visits)).toEqual([[0, 1000, 1000]]);
 		});
+
+		it("merges reverse playback boundaries with registered timeline visits", (): void => {
+			const timeline: Timeline = new Timeline();
+			const traversal: TimelineTraversal = new TimelineTraversal(timeline);
+			const boundaries: number[] = [8000, 6000, 3000, 1000];
+
+			timeline.register(6000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			timeline.register(2000, {
+				type: TimelineActionType.Trigger,
+				callback: (): void => {},
+				once: false
+			});
+
+			const previous: PlaybackPosition = {
+				position: 9000,
+				iterationIndex: 0,
+				isReversed: true
+			};
+
+			const current: PlaybackPosition = {
+				position: 1000,
+				iterationIndex: 0,
+				isReversed: true
+			};
+
+			const visits: TimelineVisit[] = Array.from(
+				traversal.getVisits(
+					previous,
+					current,
+					10000,
+					"reverse",
+					timeline.lastRegistrationId,
+					false,
+					(time: number): number | null => boundaries.find((boundary) => boundary < time) ?? null
+				)
+			);
+
+			expect(visits.map((visit) => visit.position.position)).toEqual([8000, 6000, 3000, 2000, 1000]);
+
+			expect(visits.map((visit) => visit.entries.length)).toEqual([0, 1, 0, 1, 0]);
+		});
 	});
 
 	describe("getNextDeadline", (): void => {
