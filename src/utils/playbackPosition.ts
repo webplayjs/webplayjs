@@ -179,3 +179,38 @@ export const getPlaybackElapsedTime = (position: PlaybackPosition, duration: num
 
 	return position.iterationIndex * duration + iterationTime;
 };
+
+/**
+ * Resolves a timeline position while traversing accumulated playback time backwards.
+ *
+ * An exact iteration boundary belongs to the preceding iteration, preserving
+ * its terminal position without changing the configured playback direction.
+ *
+ * @param elapsedTime - The accumulated playback time in milliseconds.
+ * @param duration - The duration of an individual iteration in milliseconds.
+ * @param iterations - The total number of iterations.
+ * @param mode - The configured playback direction.
+ * @returns The resolved playback position for backward traversal.
+ * @throws {RangeError} If the provided temporal values or iterations are invalid.
+ */
+export const resolveBackwardPlaybackPosition = (
+	elapsedTime: number,
+	duration: number,
+	iterations: number,
+	mode: LoopMode
+): PlaybackPosition => {
+	const position: PlaybackPosition = resolvePlaybackPosition(elapsedTime, duration, iterations, mode);
+
+	if (position.iterationIndex === FIRST_ITERATION || elapsedTime !== position.iterationIndex * duration) {
+		return position;
+	}
+
+	const iterationIndex: number = position.iterationIndex - ITERATION_INCREMENT;
+	const isReversed: boolean = isReverseIteration(mode, iterationIndex);
+
+	return {
+		position: isReversed ? INITIAL_TIME : duration,
+		iterationIndex,
+		isReversed
+	};
+};

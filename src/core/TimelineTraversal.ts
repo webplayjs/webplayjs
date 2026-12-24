@@ -6,6 +6,7 @@ import type { LoopMode } from "@/types/LoopMode";
 import { getPlaybackDuration, getPlaybackElapsedTime, isReverseIteration } from "@/utils/playbackPosition";
 
 const INITIAL_TIME: number = 0;
+const FIRST_ITERATION: number = 0;
 const ITERATION_INCREMENT: number = 1;
 
 /**
@@ -23,13 +24,15 @@ export class TimelineTraversal {
 	 * Produces visits between two resolved playback positions.
 	 *
 	 * The previous position is excluded and the current position is included.
-	 * New iterations include their initial position.
+	 * Entering another iteration includes its first position in the traversal
+	 * direction.
 	 *
 	 * @param previous - The previously evaluated playback position.
 	 * @param current - The target playback position.
 	 * @param duration - The duration of a single iteration in milliseconds.
 	 * @param mode - The configured playback direction mode.
 	 * @param registrationLimit - The greatest registration identifier eligible for traversal.
+	 * @param backward - Whether accumulated playback time is traversed backwards.
 	 * @returns A generator of temporal visits in traversal order.
 	 */
 	public *getVisits(
@@ -37,16 +40,23 @@ export class TimelineTraversal {
 		current: PlaybackPosition,
 		duration: number,
 		mode: LoopMode,
-		registrationLimit: number = this.timeline.lastRegistrationId
+		registrationLimit: number = this.timeline.lastRegistrationId,
+		backward: boolean = false
 	): Generator<TimelineVisit, void, unknown> {
-		for (let iteration: number = previous.iterationIndex; iteration <= current.iterationIndex; iteration++) {
-			const isReversed: boolean = isReverseIteration(mode, iteration);
+		const iterationStep: number = backward ? -ITERATION_INCREMENT : ITERATION_INCREMENT;
 
-			const initialPosition: number = isReversed ? duration : INITIAL_TIME;
-			const finalPosition: number = isReversed ? INITIAL_TIME : duration;
+		for (
+			let iteration: number = previous.iterationIndex;
+			backward ? iteration >= current.iterationIndex : iteration <= current.iterationIndex;
+			iteration += iterationStep
+		) {
+			const isReversed: boolean = isReverseIteration(mode, iteration);
+			const traversesBackward: boolean = isReversed !== backward;
+
+			const initialPosition: number = traversesBackward ? duration : INITIAL_TIME;
+			const finalPosition: number = traversesBackward ? INITIAL_TIME : duration;
 
 			const from: number = iteration === previous.iterationIndex ? previous.position : initialPosition;
-
 			const to: number = iteration === current.iterationIndex ? current.position : finalPosition;
 
 			if (iteration !== previous.iterationIndex) {
@@ -132,6 +142,68 @@ export class TimelineTraversal {
 		}
 
 		return Number.isFinite(playbackDuration) ? playbackDuration : null;
+	}
+
+	/**
+	 * Resolves the next evaluation time while traversing accumulated playback time backwards.
+	 *
+	 * Evaluations may be required by timeline actions, iteration boundaries
+	 * or reaching the beginning of the playback sequence.
+	 *
+	 * @param position - The previously evaluated playback position.
+	 * @param duration - The duration of a single iteration in milliseconds.
+	 * @param mode - The configured playback direction mode.
+	 * @param visitIterationBoundary - Whether iteration boundaries require evaluation.
+	 * @returns The previous accumulated playback time in milliseconds.
+	 */
+	public getPreviousDeadline(
+		position: PlaybackPosition,
+		duration: number,
+		mode: LoopMode,
+		visitIterationBoundary: boolean = false
+	): number {
+		if (duration === INITIAL_TIME) {
+			return INITIAL_TIME;
+		}
+
+		const nextTime: number | null = this.timeline.getNextActionTime(position.position, !position.isReversed);
+
+		if (nextTime !== null) {
+			return getPlaybackElapsedTime(
+				{
+					...position,
+					position: nextTime
+				},
+				duration
+			);
+		}
+
+		if (position.iterationIndex === FIRST_ITERATION) {
+			return INITIAL_TIME;
+		}
+
+		if (visitIterationBoundary) {
+			return position.iterationIndex * duration;
+		}
+
+		const previousIteration: number = position.iterationIndex - ITERATION_INCREMENT;
+		const isReversed: boolean = isReverseIteration(mode, previousIteration);
+		const terminalPosition: number = isReversed ? INITIAL_TIME : duration;
+
+		const nextActionTime: number | null = this.timeline.getNextActionTime(terminalPosition, !isReversed, true);
+
+		if (nextActionTime === null) {
+			return INITIAL_TIME;
+		}
+
+		return getPlaybackElapsedTime(
+			{
+				position: nextActionTime,
+				iterationIndex: previousIteration,
+				isReversed
+			},
+			duration
+		);
 	}
 
 	private *groupEntries(
