@@ -2089,7 +2089,7 @@ describe("Playable", (): void => {
 			advance(context.environment, 1000);
 
 			expect(parent.state).toBe(PlaybackState.Playing);
-			expect(parent.currentTime).toBe(8);
+			expect(parent.currentTime).toBe(7);
 			expect(child.state).toBe(PlaybackState.Finished);
 			expect(child.currentTime).toBe(5);
 		});

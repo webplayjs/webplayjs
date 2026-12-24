@@ -68,6 +68,9 @@ const BINARY_SEARCH_DIVISOR: number = 2;
 
 /**
  * Coordinates the temporal execution of a playable.
+ *
+ * Synchronous playback operations performed during a shared scheduler
+ * evaluation use the logical evaluation timestamp when available.
  */
 export class Playable {
 	/**
@@ -131,7 +134,7 @@ export class Playable {
 	 * @param options - The options applied to the requested playback.
 	 */
 	public play(options: PlayOptions = {}): void {
-		this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, options);
+		this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, options, this.operationTimestamp);
 	}
 
 	/**
@@ -143,7 +146,7 @@ export class Playable {
 	 * @param options - The options applied to the requested playback.
 	 */
 	public reverse(options: PlayOptions = {}): void {
-		this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, options);
+		this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, options, this.operationTimestamp);
 	}
 
 	/**
@@ -164,7 +167,7 @@ export class Playable {
 
 		const mode: LoopMode = normalizeLoopMode(options.mode ?? NORMAL_MODE);
 
-		this.startPlayback(mode, iterations, options);
+		this.startPlayback(mode, iterations, options, this.operationTimestamp);
 	}
 
 	/**
@@ -176,7 +179,7 @@ export class Playable {
 	 * @param options - The scope of the pause operation.
 	 */
 	public pause(options: PlaybackScopeOptions = {}): void {
-		this.pauseAt(options.all ?? false, this.activeVisitTimestamp ?? undefined);
+		this.pauseAt(options.all ?? false, this.operationTimestamp);
 	}
 
 	/**
@@ -191,7 +194,7 @@ export class Playable {
 	 * @param options - The scope of the stop operation.
 	 */
 	public stop(options: PlaybackScopeOptions = {}): void {
-		this.stopAt(options.all ?? false);
+		this.stopAt(options.all ?? false, this.operationTimestamp);
 	}
 
 	/**
@@ -203,7 +206,7 @@ export class Playable {
 	 * Timeline triggers are not executed during completion.
 	 */
 	public finish(): void {
-		this.finishPlayback();
+		this.finishPlayback(this.operationTimestamp);
 	}
 
 	/**
@@ -213,7 +216,7 @@ export class Playable {
 	 * Positions outside the playback duration are clamped.
 	 * Scheduled child playback is reconstructed at the destination.
 	 * Independent playback is preserved when the destination belongs to the same instruction.
-	 *  During reverse playback, the destination state is preserved until
+	 * During reverse playback, the destination state is preserved until
 	 * natural timeline traversal resumes.
 	 *
 	 * @param time - The target timeline position.
@@ -237,7 +240,7 @@ export class Playable {
 	 * @throws {RangeError} If the provided time is not finite.
 	 */
 	public seekMillis(time: number): void {
-		this.seekAt(time);
+		this.seekAt(time, this.operationTimestamp);
 	}
 
 	/**
@@ -439,7 +442,7 @@ export class Playable {
 		this.childPlayables.add(child);
 		child.parentPlayable = this;
 
-		child.synchronizePlayback();
+		child.synchronizePlayback(child.operationTimestamp);
 	}
 
 	/**
@@ -477,7 +480,7 @@ export class Playable {
 			Playable.applyDurationUpdates(updates);
 		}
 
-		child.synchronizePlayback();
+		child.synchronizePlayback(child.operationTimestamp);
 		child.restoreLocalDirection();
 	}
 
@@ -560,12 +563,16 @@ export class Playable {
 		return this.getPlaybackPositionAt();
 	}
 
+	private get operationTimestamp(): number | undefined {
+		return this.activeVisitTimestamp ?? this.coordinator.evaluationTimestamp ?? undefined;
+	}
+
 	private getPlaybackPositionAt(timestamp?: number): PlaybackPosition {
 		if (this.activeVisit !== null) {
 			return this.activeVisit.position;
 		}
 
-		const sourceTimestamp: number | undefined = timestamp ?? this.coordinator.evaluationTimestamp ?? undefined;
+		const sourceTimestamp: number | undefined = timestamp ?? this.operationTimestamp;
 
 		return this.resolvePositionAt(Math.max(INITIAL_TIME, this.clock.getTimeAt(sourceTimestamp)));
 	}
@@ -1124,7 +1131,8 @@ export class Playable {
 	}
 
 	private applyDuration(duration: number, playbackDuration: number): void {
-		const previousPosition: PlaybackPosition = this.resolvePositionAt(this.clock.currentTime);
+		const timestamp: number | undefined = this.operationTimestamp;
+		const previousPosition: PlaybackPosition = this.getPlaybackPositionAt(timestamp);
 
 		this.durationTime = duration;
 		this.playbackDurationTime = playbackDuration;
@@ -1139,7 +1147,7 @@ export class Playable {
 				? INITIAL_TIME
 				: Math.min(this.getElapsedTimeForPosition(position), this.playbackDurationTime);
 
-		this.clock.seek(elapsedTime);
+		this.clock.seek(elapsedTime, timestamp);
 		this.positionSnapshot = this.playbackState === PlaybackState.Playing ? null : position;
 
 		this.traversedPosition = {
@@ -1219,7 +1227,7 @@ export class Playable {
 		const registrationPosition: PlaybackPosition | null =
 			action.type !== TimelineActionType.Marker &&
 			(this.playbackState === PlaybackState.Playing || this.playbackState === PlaybackState.Paused)
-				? this.resolvePositionAt(this.clock.currentTime)
+				? this.playbackPosition
 				: null;
 
 		const synchronizePosition: boolean =
@@ -1569,7 +1577,7 @@ export class Playable {
 			return;
 		}
 
-		const timestamp: number = this.scheduler.currentTime;
+		const timestamp: number = this.operationTimestamp ?? this.scheduler.currentTime;
 		const elapsedTime: number = Math.max(INITIAL_TIME, this.clock.getTimeAt(timestamp));
 
 		this.clock.setBackward(false, timestamp);
@@ -1678,7 +1686,7 @@ export class Playable {
 				child.clearBranch(true, transitions);
 			} else {
 				child.restoreLocalDirection();
-				child.reconcilePlayback(transitions, false);
+				child.reconcilePlayback(transitions, false, child.operationTimestamp);
 			}
 		}
 

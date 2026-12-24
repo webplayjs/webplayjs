@@ -813,7 +813,7 @@ describe("Playable timeline", (): void => {
 			advance(environment, 4000);
 
 			expect(order).toEqual(["seek"]);
-			expect(playable.currentTime).toBe(7);
+			expect(playable.currentTime).toBe(9);
 		});
 
 		it("interrupts traversal when stopping from a trigger", (): void => {
@@ -911,15 +911,19 @@ describe("Playable timeline", (): void => {
 			expect(order).toEqual(["first", "last"]);
 		});
 
-		it("excludes new actions registered during an active traversal", (): void => {
+		it("makes new actions available on their next logical visit", (): void => {
 			const { playable, environment }: TimelinePlaybackTestContext = createPlaybackContext();
 			const order: string[] = [];
 
 			playable.at(1).once((): void => {
 				order.push("first");
 
+				playable.at(1, (): void => {
+					order.push("same position");
+				});
+
 				playable.at(2, (): void => {
-					order.push("new");
+					order.push("future");
 				});
 			});
 
@@ -929,10 +933,14 @@ describe("Playable timeline", (): void => {
 
 			playable.at(5);
 
-			playable.play();
+			playable.loop({ iterations: 2 });
 			advance(environment, 4000);
 
-			expect(order).toEqual(["first", "last"]);
+			expect(order).toEqual(["first", "future", "last"]);
+
+			advance(environment, 3000);
+
+			expect(order).toEqual(["first", "future", "last", "same position", "future"]);
 		});
 
 		it("completes the current visit when the duration changes during execution", (): void => {
@@ -1192,7 +1200,7 @@ describe("Playable timeline", (): void => {
 			advance(environment, 3000);
 
 			expect(count).toBe(1);
-			expect(playable.currentTime).toBe(2);
+			expect(playable.currentTime).toBe(3);
 		});
 
 		it("does not execute stale destination triggers after a reentrant seek", (): void => {

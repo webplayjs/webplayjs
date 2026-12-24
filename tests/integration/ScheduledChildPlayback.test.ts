@@ -368,4 +368,160 @@ describe("Scheduled child playback", (): void => {
 		expect(child.currentTime).toBe(0);
 		expect(childScheduler.size).toBe(0);
 	});
+
+	it("compensates for delayed playback operations invoked from triggers", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const positions: number[] = [];
+
+		parent.addChild(child);
+		child.at(10);
+
+		parent.at(2, (): void => {
+			child.play();
+		});
+
+		parent.at(4, (): void => {
+			child.pause();
+			positions.push(child.currentTime);
+		});
+
+		parent.at(6, (): void => {
+			child.reverse();
+		});
+
+		parent.at(7, (): void => {
+			positions.push(child.currentTime);
+		});
+
+		parent.at(9, (): void => {
+			child.loop({ iterations: 2 });
+		});
+
+		parent.at(10, (): void => {
+			positions.push(child.currentTime);
+		});
+
+		parent.at(12);
+		parent.play();
+
+		advance(context, 11000);
+
+		expect(positions).toEqual([2, 1, 1]);
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(2);
+	});
+
+	it("applies logical seek timestamps across independent roots sharing a scheduler", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const driver: Playable = createPlayable(context);
+		const target: Playable = createPlayable(context);
+
+		const positions: number[] = [];
+		const seeks: [number, number][] = [];
+
+		target.at(10);
+
+		target.on("seek", (position, previousPosition): void => {
+			seeks.push([position, previousPosition]);
+		});
+
+		driver.at(2, (): void => {
+			target.seek(5);
+			positions.push(target.currentTime);
+		});
+
+		driver.at(3, (): void => {
+			positions.push(target.currentTime);
+		});
+
+		driver.at(5);
+
+		driver.play();
+		target.play();
+
+		advance(context, 4000);
+
+		expect(seeks).toEqual([[5, 2]]);
+		expect(positions).toEqual([5, 6]);
+		expect(target.currentTime).toBe(7);
+	});
+
+	it("pauses descendants at the logical timestamp of an explicit completion", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+		const grandchild: Playable = createPlayable(context);
+
+		parent.at(10);
+		child.at(10);
+		grandchild.at(10);
+
+		parent.addChild(child);
+		child.addChild(grandchild);
+
+		parent.at(2, (): void => {
+			child.finish();
+		});
+
+		parent.play();
+		child.play();
+		grandchild.play();
+
+		advance(context, 6000);
+
+		expect(child.state).toBe(PlaybackState.Finished);
+		expect(child.currentTime).toBe(10);
+		expect(grandchild.state).toBe(PlaybackState.Paused);
+		expect(grandchild.currentTime).toBe(2);
+	});
+
+	it("applies duration reductions at their logical timestamp", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const driver: Playable = createPlayable(context);
+		const target: Playable = createPlayable(context);
+
+		target.at(6);
+		target.at(10);
+
+		driver.at(2, (): void => {
+			target.clearAt(10);
+		});
+
+		driver.at(10);
+
+		driver.play();
+		target.reverse();
+
+		advance(context, 6000);
+
+		expect(target.duration).toBe(6);
+		expect(target.state).toBe(PlaybackState.Playing);
+		expect(target.currentTime).toBe(2);
+	});
+
+	it("restores local child progression at the logical removal timestamp", (): void => {
+		const context: PlaybackSchedulingContext = createContext();
+		const parent: Playable = createPlayable(context);
+		const child: Playable = createPlayable(context);
+
+		parent.at(12);
+		child.at(8);
+
+		parent.addChild(child);
+		parent.at(2).play(child);
+
+		parent.at(6, (): void => {
+			parent.removeChild(child);
+		});
+
+		parent.reverse();
+
+		advance(context, 8000);
+
+		expect(child.parent).toBeNull();
+		expect(child.state).toBe(PlaybackState.Playing);
+		expect(child.currentTime).toBe(6);
+	});
 });
