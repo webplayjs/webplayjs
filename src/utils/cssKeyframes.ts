@@ -22,7 +22,7 @@ const collectPropertyTracks = (keyframes: readonly ElementKeyframe[]): PropertyT
 
 	for (const keyframe of keyframes) {
 		for (const [property, value] of keyframe.properties) {
-			if (typeof value !== "string" || property === "transform" || RESERVED_KEYFRAME_PROPERTIES.has(property)) {
+			if (typeof value !== "string" || RESERVED_KEYFRAME_PROPERTIES.has(property)) {
 				continue;
 			}
 
@@ -143,23 +143,7 @@ const compileMainEffects = (groups: Map<number, KeyframeGroup>, duration: number
 	return effects;
 };
 
-/**
- * Compiles ordinary CSS declarations into native animation effects.
- *
- * Compatible property keyframes are grouped while preserving independent
- * interpolation intervals and easing functions.
- *
- * Structured and textual transformations are excluded from compilation.
- *
- * @param keyframes - The visual declarations in chronological order.
- * @param duration - The animation duration in milliseconds.
- * @returns The compiled native animation effects.
- */
-export const compileCSSKeyframes = (
-	keyframes: readonly ElementKeyframe[],
-	duration: number
-): readonly ElementAnimationEffect[] => {
-	const tracks: PropertyTracks = collectPropertyTracks(keyframes);
+const compilePropertyTracks = (tracks: PropertyTracks, duration: number): readonly ElementAnimationEffect[] => {
 	const initialGroup: KeyframeGroup = new Map();
 	const mainGroups: Map<number, KeyframeGroup> = new Map();
 
@@ -197,4 +181,43 @@ export const compileCSSKeyframes = (
 	}
 
 	return [...compileInitialEffects(initialGroup), ...compileMainEffects(mainGroups, duration)];
+};
+
+/**
+ * Compiles normalized textual property declarations into native animation effects.
+ *
+ * Structured transformations are excluded from compilation.
+ *
+ * @param keyframes - The visual declarations in chronological order.
+ * @param duration - The animation duration in milliseconds.
+ * @returns The compiled native animation effects.
+ */
+export const compilePropertyKeyframes = (
+	keyframes: readonly ElementKeyframe[],
+	duration: number
+): readonly ElementAnimationEffect[] => {
+	return compilePropertyTracks(collectPropertyTracks(keyframes), duration);
+};
+
+/**
+ * Compiles ordinary CSS declarations into native animation effects.
+ *
+ * Compatible property keyframes are grouped while preserving independent
+ * interpolation intervals and easing functions.
+ *
+ * Structured and textual transformations are excluded from compilation.
+ *
+ * @param keyframes - The visual declarations in chronological order.
+ * @param duration - The animation duration in milliseconds.
+ * @returns The compiled native animation effects.
+ */
+export const compileCSSKeyframes = (
+	keyframes: readonly ElementKeyframe[],
+	duration: number
+): readonly ElementAnimationEffect[] => {
+	const tracks: PropertyTracks = collectPropertyTracks(keyframes);
+
+	tracks.delete("transform");
+
+	return compilePropertyTracks(tracks, duration);
 };
