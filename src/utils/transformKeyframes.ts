@@ -8,6 +8,34 @@ interface TransformComponentTrack {
 	readonly keyframes: ElementKeyframe[];
 }
 
+interface StructuredDeclaration {
+	readonly components: ReadonlyMap<string, string>;
+	readonly easing: string;
+}
+
+interface TransformPoint {
+	readonly time: number;
+	readonly structured: StructuredDeclaration[];
+	textual: string | null;
+	easing: string;
+	reset: boolean;
+}
+
+interface TextualTransformBlock {
+	readonly kind: "textual";
+	readonly startTime: number;
+	readonly keyframes: ElementKeyframe[];
+}
+
+interface StructuredTransformBlock {
+	readonly kind: "structured";
+	readonly startTime: number;
+	readonly keyframes: ElementKeyframe[];
+	readonly components: Map<string, string>;
+}
+
+type TransformBlock = TextualTransformBlock | StructuredTransformBlock;
+
 const INITIAL_TIME: number = 0;
 const EMPTY_SIZE: number = 0;
 const FIRST_COMPONENT_INDEX: number = 0;
@@ -17,7 +45,7 @@ const TRANSFORM_PROPERTY: string = "transform";
 const IDENTITY_TRANSFORM: string = "none";
 const DEFAULT_EASING: string = "linear";
 
-const createComponentKeyframe = (time: number, value: string, easing: string): ElementKeyframe => ({
+const createTransformKeyframe = (time: number, value: NormalizedCSSValue, easing: string): ElementKeyframe => ({
 	time,
 	properties: new Map<string, NormalizedCSSValue>([[TRANSFORM_PROPERTY, value]]),
 	easing
@@ -71,7 +99,7 @@ export const compileStableTransformBlock = (
 				};
 
 				if (keyframe.time > INITIAL_TIME) {
-					track.keyframes.push(createComponentKeyframe(INITIAL_TIME, IDENTITY_TRANSFORM, DEFAULT_EASING));
+					track.keyframes.push(createTransformKeyframe(INITIAL_TIME, IDENTITY_TRANSFORM, DEFAULT_EASING));
 				}
 
 				tracks.set(component, track);
@@ -83,7 +111,7 @@ export const compileStableTransformBlock = (
 				previousIndex = track.index;
 			}
 
-			track.keyframes.push(createComponentKeyframe(keyframe.time, `${component}(${value})`, keyframe.easing));
+			track.keyframes.push(createTransformKeyframe(keyframe.time, `${component}(${value})`, keyframe.easing));
 		}
 	}
 
@@ -101,6 +129,191 @@ export const compileStableTransformBlock = (
 				}
 			});
 		}
+	}
+
+	return effects;
+};
+
+const collectTransformPoints = (keyframes: readonly ElementKeyframe[]): readonly TransformPoint[] => {
+	const points: Map<number, TransformPoint> = new Map();
+
+	for (const keyframe of keyframes) {
+		const transform: NormalizedCSSValue | undefined = keyframe.properties.get(TRANSFORM_PROPERTY);
+
+		if (transform === undefined) {
+			continue;
+		}
+
+		let point: TransformPoint | undefined = points.get(keyframe.time);
+
+		if (point === undefined) {
+			point = {
+				time: keyframe.time,
+				structured: [],
+				textual: null,
+				easing: keyframe.easing,
+				reset: false
+			};
+
+			points.set(keyframe.time, point);
+		}
+
+		point.easing = keyframe.easing;
+
+		if (typeof transform === "string") {
+			point.structured.length = EMPTY_SIZE;
+			point.textual = transform;
+			point.reset = true;
+		} else {
+			point.textual = null;
+
+			point.structured.push({
+				components: transform,
+				easing: keyframe.easing
+			});
+		}
+	}
+
+	return [...points.values()];
+};
+
+const serializeTransform = (components: ReadonlyMap<string, string>): string => {
+	return Array.from(components, ([component, value]): string => `${component}(${value})`).join(" ");
+};
+
+const updateComponents = (components: Map<string, string>, declaration: StructuredDeclaration): void => {
+	for (const [component, value] of declaration.components) {
+		components.set(component, value);
+	}
+};
+
+const createTextualBlock = (startTime: number, initialValue: string | null): TextualTransformBlock => {
+	const keyframes: ElementKeyframe[] = [];
+
+	if (initialValue !== null) {
+		keyframes.push(createTransformKeyframe(INITIAL_TIME, initialValue, DEFAULT_EASING));
+	}
+
+	return {
+		kind: "textual",
+		startTime,
+		keyframes
+	};
+};
+
+const createStructuredBlock = (point: TransformPoint): StructuredTransformBlock => {
+	const components: Map<string, string> = new Map();
+
+	for (const declaration of point.structured) {
+		updateComponents(components, declaration);
+	}
+
+	return {
+		kind: "structured",
+		startTime: point.time,
+		keyframes: [createTransformKeyframe(INITIAL_TIME, new Map(components), DEFAULT_EASING)],
+		components
+	};
+};
+
+const appendStructuredPoint = (block: StructuredTransformBlock, point: TransformPoint): void => {
+	for (const declaration of point.structured) {
+		updateComponents(block.components, declaration);
+
+		block.keyframes.push(
+			createTransformKeyframe(point.time - block.startTime, declaration.components, declaration.easing)
+		);
+	}
+};
+
+const compileBlock = (block: TransformBlock, endTime: number): readonly ElementAnimationEffect[] => {
+	const duration: number = endTime - block.startTime;
+
+	const effects: readonly ElementAnimationEffect[] =
+		block.kind === "structured"
+			? compileStableTransformBlock(block.keyframes, duration)
+			: compilePropertyKeyframes(block.keyframes, duration);
+
+	if (block.startTime === INITIAL_TIME) {
+		return effects;
+	}
+
+	return effects.map((effect): ElementAnimationEffect => ({
+		keyframes: effect.keyframes,
+		options: {
+			...effect.options,
+			delay: effect.options.delay + block.startTime,
+			fill: "forwards"
+		}
+	}));
+};
+
+/**
+ * Compiles textual and structured transformations into native animation effects.
+ *
+ * Full transformation transitions connect independent structured blocks.
+ * An implicit initial value is delegated to the native animation engine.
+ *
+ * @param keyframes - The visual declarations in chronological order.
+ * @param duration - The animation duration in milliseconds.
+ * @returns The compiled native transformation effects.
+ */
+export const compileTransformKeyframes = (
+	keyframes: readonly ElementKeyframe[],
+	duration: number
+): readonly ElementAnimationEffect[] => {
+	const points: readonly TransformPoint[] = collectTransformPoints(keyframes);
+	const effects: ElementAnimationEffect[] = [];
+
+	let block: TransformBlock | null = null;
+	let previousTime: number = INITIAL_TIME;
+
+	for (const point of points) {
+		if (point.textual !== null) {
+			if (block === null) {
+				block = createTextualBlock(INITIAL_TIME, null);
+			} else if (block.kind === "structured") {
+				effects.push(...compileBlock(block, previousTime));
+
+				block = createTextualBlock(previousTime, serializeTransform(block.components));
+			}
+
+			block.keyframes.push(createTransformKeyframe(point.time - block.startTime, point.textual, point.easing));
+		} else if (block?.kind === "structured" && !point.reset) {
+			appendStructuredPoint(block, point);
+		} else {
+			const nextBlock: StructuredTransformBlock = createStructuredBlock(point);
+
+			if (block?.kind === "structured") {
+				effects.push(...compileBlock(block, previousTime));
+
+				block = createTextualBlock(previousTime, serializeTransform(block.components));
+			}
+
+			if (block === null && point.time > INITIAL_TIME) {
+				block = createTextualBlock(INITIAL_TIME, null);
+			}
+
+			if (block !== null) {
+				block.keyframes.push(
+					createTransformKeyframe(
+						point.time - block.startTime,
+						serializeTransform(nextBlock.components),
+						point.easing
+					)
+				);
+
+				effects.push(...compileBlock(block, point.time));
+			}
+
+			block = nextBlock;
+		}
+
+		previousTime = point.time;
+	}
+
+	if (block !== null) {
+		effects.push(...compileBlock(block, duration));
 	}
 
 	return effects;

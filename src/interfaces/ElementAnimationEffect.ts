@@ -6,5 +6,6 @@ export interface ElementAnimationEffect {
 	readonly keyframes: Keyframe[];
 
 	/** The native animation timing options. */
-	readonly options: KeyframeAnimationOptions;
+	readonly options: KeyframeAnimationOptions &
+		Required<Pick<KeyframeAnimationOptions, "delay" | "duration" | "easing" | "fill">>;
 }
