@@ -7,6 +7,8 @@ import { compileTransformKeyframes } from "@/utils/transformKeyframes";
 const INITIAL_TIME: number = 0;
 const EMPTY_SIZE: number = 0;
 const DEFAULT_EASING: string = "linear";
+const FORWARD_RATE: number = 1;
+const REVERSE_RATE: number = -1;
 
 const cancelAnimations = (animations: readonly Animation[]): void => {
 	for (const animation of animations) {
@@ -160,6 +162,52 @@ export class ElementAnimation {
 		this.dirty = false;
 
 		return true;
+	}
+
+	/**
+	 * Starts native playback from a specified temporal position.
+	 *
+	 * The reference timestamp allows playback to compensate for delayed execution
+	 * without requiring continuous synchronization.
+	 *
+	 * @param position - The playback position in milliseconds.
+	 * @param timestamp - The reference timestamp in milliseconds.
+	 * @param reversed - Whether playback advances in reverse.
+	 * @throws {RangeError} If the position or timestamp is invalid.
+	 */
+	public playAt(position: number, timestamp: number, reversed: boolean = false): void {
+		if (!Number.isFinite(timestamp)) {
+			throw new RangeError("Invalid animation timestamp.");
+		}
+
+		this.prepare(position);
+
+		const rate: number = reversed ? REVERSE_RATE : FORWARD_RATE;
+		const startTime: number = timestamp - position / rate;
+
+		for (const animation of this.nativeAnimations) {
+			animation.playbackRate = rate;
+			animation.currentTime = position;
+			animation.play();
+			animation.startTime = startTime;
+		}
+	}
+
+	/**
+	 * Pauses native playback at a specified temporal position.
+	 *
+	 * @param position - The playback position in milliseconds.
+	 * @throws {RangeError} If the position is invalid.
+	 */
+	public pauseAt(position: number): void {
+		if (this.prepare(position)) {
+			return;
+		}
+
+		for (const animation of this.nativeAnimations) {
+			animation.pause();
+			animation.currentTime = position;
+		}
 	}
 
 	/**

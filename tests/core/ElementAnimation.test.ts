@@ -13,7 +13,10 @@ const createAnimation = (): ElementAnimation => {
 
 interface NativeAnimationDouble {
 	currentTime: number | null;
+	startTime: number | null;
+	playbackRate: number;
 	persist: Mock<() => void>;
+	play: Mock<() => void>;
 	pause: Mock<() => void>;
 	cancel: Mock<() => void>;
 }
@@ -26,7 +29,10 @@ interface NativeAnimationTestContext {
 
 const createNativeAnimation = (): NativeAnimationDouble => ({
 	currentTime: null,
+	startTime: null,
+	playbackRate: 1,
 	persist: vi.fn(),
+	play: vi.fn(),
 	pause: vi.fn(),
 	cancel: vi.fn()
 });
@@ -559,6 +565,191 @@ describe("ElementAnimation", (): void => {
 
 			expect(context.animation.prepare()).toBe(false);
 			expect(context.animate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("playAt", (): void => {
+		it("prepares and starts native playback", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(500, 1000);
+
+			expect(nativeAnimations).toHaveLength(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(500);
+			expect(nativeAnimations[0]?.playbackRate).toBe(1);
+			expect(nativeAnimations[0]?.startTime).toBe(500);
+			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(1);
+		});
+
+		it("starts native playback in reverse", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(1500, 3000, true);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(1500);
+			expect(nativeAnimations[0]?.playbackRate).toBe(-1);
+			expect(nativeAnimations[0]?.startTime).toBe(4500);
+			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(1);
+		});
+
+		it("preserves the logical start timestamp for delayed playback", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(0, 1000);
+
+			expect(nativeAnimations[0]?.startTime).toBe(1000);
+		});
+
+		it("reuses prepared native animations", (): void => {
+			const { animation, nativeAnimations, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(0, 1000);
+			animation.playAt(1000, 2000);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(2);
+			expect(nativeAnimations[0]?.currentTime).toBe(1000);
+			expect(nativeAnimations[0]?.startTime).toBe(1000);
+		});
+
+		it("changes playback direction without rebuilding native animations", (): void => {
+			const { animation, nativeAnimations, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(0, 1000);
+			animation.playAt(1000, 2000, true);
+			animation.playAt(500, 2500);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(3);
+			expect(nativeAnimations[0]?.playbackRate).toBe(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(500);
+			expect(nativeAnimations[0]?.startTime).toBe(2000);
+		});
+
+		it("synchronizes all native animations using the same timestamp", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(
+				2000,
+				new Map<string, NormalizedCSSValue>([
+					["opacity", "0"],
+					["transform", new Map([["translateX", "100px"]])]
+				])
+			);
+
+			animation.playAt(500, 2000);
+
+			expect(nativeAnimations).toHaveLength(2);
+
+			for (const nativeAnimation of nativeAnimations) {
+				expect(nativeAnimation.currentTime).toBe(500);
+				expect(nativeAnimation.startTime).toBe(1500);
+				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(nativeAnimation.play).toHaveBeenCalledTimes(1);
+			}
+		});
+
+		it("has no effect when no keyframes are registered", (): void => {
+			const { animation, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.playAt(0, 1000);
+
+			expect(animate).not.toHaveBeenCalled();
+		});
+
+		it("rejects invalid playback positions", (): void => {
+			const { animation }: NativeAnimationTestContext = createNativeContext();
+
+			expect(() => animation.playAt(-1, 1000)).toThrow(RangeError);
+			expect(() => animation.playAt(Infinity, 1000)).toThrow(RangeError);
+		});
+
+		it.each([NaN, Infinity, -Infinity])("rejects invalid timestamps: %s", (timestamp: number): void => {
+			const { animation, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			expect(() => animation.playAt(0, timestamp)).toThrow(RangeError);
+			expect(animate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("pauseAt", (): void => {
+		it("prepares native animations directly at the requested position", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.pauseAt(750);
+
+			expect(nativeAnimations).toHaveLength(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(750);
+			expect(nativeAnimations[0]?.pause).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
+		});
+
+		it("pauses active native playback at the requested position", (): void => {
+			const { animation, nativeAnimations, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(0, 1000);
+			animation.pauseAt(625);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(625);
+			expect(nativeAnimations[0]?.pause).toHaveBeenCalledTimes(2);
+		});
+
+		it("repositions paused native animations without rebuilding them", (): void => {
+			const { animation, nativeAnimations, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.pauseAt(500);
+			animation.pauseAt(1500);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(1500);
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
+		});
+
+		it("pauses reverse playback at the requested position", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, new Map([["opacity", "0"]]));
+
+			animation.playAt(2000, 1000, true);
+			animation.pauseAt(1250);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(1250);
+			expect(nativeAnimations[0]?.playbackRate).toBe(-1);
+			expect(nativeAnimations[0]?.pause).toHaveBeenCalledTimes(2);
+		});
+
+		it("has no effect when no keyframes are registered", (): void => {
+			const { animation, animate }: NativeAnimationTestContext = createNativeContext();
+
+			animation.pauseAt(0);
+
+			expect(animate).not.toHaveBeenCalled();
+		});
+
+		it("rejects invalid playback positions", (): void => {
+			const { animation }: NativeAnimationTestContext = createNativeContext();
+
+			expect(() => animation.pauseAt(-1)).toThrow(RangeError);
+			expect(() => animation.pauseAt(NaN)).toThrow(RangeError);
 		});
 	});
 });
