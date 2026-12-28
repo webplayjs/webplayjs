@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, type Mock, vi } from "vitest";
 
 import { ElementAnimation } from "@/core/ElementAnimation";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
@@ -9,6 +9,48 @@ const createAnimation = (): ElementAnimation => {
 	const element: Element = new EventTarget() as unknown as Element;
 
 	return new ElementAnimation(element);
+};
+
+interface NativeAnimationDouble {
+	currentTime: number | null;
+	persist: Mock<() => void>;
+	pause: Mock<() => void>;
+	cancel: Mock<() => void>;
+}
+
+interface NativeAnimationTestContext {
+	readonly animation: ElementAnimation;
+	readonly nativeAnimations: NativeAnimationDouble[];
+	readonly animate: Mock<(keyframes: Keyframe[], options: KeyframeAnimationOptions) => NativeAnimationDouble>;
+}
+
+const createNativeAnimation = (): NativeAnimationDouble => ({
+	currentTime: null,
+	persist: vi.fn(),
+	pause: vi.fn(),
+	cancel: vi.fn()
+});
+
+const createNativeContext = (): NativeAnimationTestContext => {
+	const nativeAnimations: NativeAnimationDouble[] = [];
+
+	const animate: Mock<(keyframes: Keyframe[], options: KeyframeAnimationOptions) => NativeAnimationDouble> = vi.fn(
+		(): NativeAnimationDouble => {
+			const animation: NativeAnimationDouble = createNativeAnimation();
+
+			nativeAnimations.push(animation);
+
+			return animation;
+		}
+	);
+
+	const element: Element = Object.assign(new EventTarget(), { animate }) as unknown as Element;
+
+	return {
+		animation: new ElementAnimation(element),
+		nativeAnimations,
+		animate
+	};
 };
 
 describe("ElementAnimation", (): void => {
@@ -238,6 +280,285 @@ describe("ElementAnimation", (): void => {
 
 			expect(animation.duration).toBe(2000);
 			expect(animation.keyframes).toHaveLength(1);
+		});
+
+		it("releases native effects and removes their declarations", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.clear();
+
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(context.animation.duration).toBe(0);
+			expect(context.animation.keyframes).toEqual([]);
+			expect(context.animation.prepare()).toBe(false);
+		});
+	});
+
+	describe("prepare", (): void => {
+		it("does not create native animations without declarations", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			const prepared: boolean = context.animation.prepare();
+
+			expect(prepared).toBe(false);
+			expect(context.animate).not.toHaveBeenCalled();
+		});
+
+		it("defers native animation creation until preparation", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(0, normalizeCSSProperties({ opacity: 0 }));
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+
+			expect(context.animate).not.toHaveBeenCalled();
+		});
+
+		it("creates native animation effects from compiled keyframes", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(0, normalizeCSSProperties({ opacity: 0 }));
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+
+			const prepared: boolean = context.animation.prepare(500);
+
+			expect(prepared).toBe(true);
+			expect(context.animate).toHaveBeenCalledOnce();
+			expect(context.animate).toHaveBeenCalledWith(
+				[
+					{ offset: 0, opacity: "0", easing: "linear" },
+					{ offset: 1, opacity: "1", easing: "linear" }
+				],
+				{
+					delay: 0,
+					duration: 2000,
+					easing: "linear",
+					fill: "both"
+				}
+			);
+			expect(context.nativeAnimations[0]?.currentTime).toBe(500);
+			expect(context.nativeAnimations[0]?.persist).toHaveBeenCalledOnce();
+			expect(context.nativeAnimations[0]?.pause).toHaveBeenCalledOnce();
+		});
+
+		it("prepares both ordinary CSS and transformation effects", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(
+				0,
+				normalizeCSSProperties({
+					opacity: 0,
+					transform: { translateX: 0, rotate: 0 }
+				})
+			);
+
+			context.animation.addKeyframe(
+				2000,
+				normalizeCSSProperties({
+					opacity: 1,
+					transform: { translateX: 100, rotate: 90 }
+				})
+			);
+
+			context.animation.prepare(750);
+
+			expect(context.animate).toHaveBeenCalledTimes(3);
+
+			for (const animation of context.nativeAnimations) {
+				expect(animation.currentTime).toBe(750);
+				expect(animation.persist).toHaveBeenCalledOnce();
+				expect(animation.pause).toHaveBeenCalledOnce();
+			}
+		});
+
+		it("supports zero-duration native animation effects", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(0, normalizeCSSProperties({ opacity: 0 }));
+
+			context.animation.prepare();
+
+			expect(context.animate).toHaveBeenCalledWith([{ offset: 1, opacity: "0", easing: "linear" }], {
+				delay: 0,
+				duration: 0,
+				easing: "linear",
+				fill: "both"
+			});
+			expect(context.nativeAnimations[0]?.currentTime).toBe(0);
+		});
+
+		it("reuses valid native animation effects", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare(500);
+
+			const prepared: boolean = context.animation.prepare(1000);
+
+			expect(prepared).toBe(false);
+			expect(context.animate).toHaveBeenCalledOnce();
+			expect(context.nativeAnimations[0]?.currentTime).toBe(500);
+			expect(context.nativeAnimations[0]?.cancel).not.toHaveBeenCalled();
+		});
+
+		it("rebuilds native effects after adding a keyframe", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.addKeyframe(4000, normalizeCSSProperties({ opacity: 0 }));
+			const prepared: boolean = context.animation.prepare(1000);
+
+			expect(prepared).toBe(true);
+			expect(context.animate).toHaveBeenCalledTimes(2);
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(context.nativeAnimations[1]?.currentTime).toBe(1000);
+		});
+
+		it("rebuilds native effects after removing a keyframe", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.addKeyframe(4000, normalizeCSSProperties({ opacity: 0 }));
+			context.animation.prepare();
+
+			context.animation.clearAt(4000);
+			const prepared: boolean = context.animation.prepare();
+
+			expect(prepared).toBe(true);
+			expect(context.animate).toHaveBeenCalledTimes(2);
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(context.animation.duration).toBe(2000);
+		});
+
+		it("does not rebuild after ineffective declaration changes", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.addKeyframe(4000, normalizeCSSProperties({}));
+			context.animation.clearAt(1000);
+			const prepared: boolean = context.animation.prepare();
+
+			expect(prepared).toBe(false);
+			expect(context.animate).toHaveBeenCalledOnce();
+		});
+
+		it("releases obsolete effects after removing the last keyframe", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.clearAt(2000);
+			const prepared: boolean = context.animation.prepare();
+
+			expect(prepared).toBe(true);
+			expect(context.animate).toHaveBeenCalledOnce();
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(context.animation.prepare()).toBe(false);
+		});
+
+		it("preserves previous effects when native animation creation fails", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+			const replacement: NativeAnimationDouble = createNativeAnimation();
+			const error: Error = new Error("Animation creation failed.");
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.addKeyframe(4000, normalizeCSSProperties({ opacity: 0, transform: { rotate: 90 } }));
+
+			context.animate.mockReturnValueOnce(replacement);
+			context.animate.mockImplementationOnce((): NativeAnimationDouble => {
+				throw error;
+			});
+
+			expect(() => context.animation.prepare()).toThrow(error);
+			expect(replacement.cancel).toHaveBeenCalledOnce();
+			expect(context.nativeAnimations[0]?.cancel).not.toHaveBeenCalled();
+
+			expect(context.animation.prepare()).toBe(true);
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+		});
+
+		it("cancels a newly created effect when its preparation fails", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+			const nativeAnimation: NativeAnimationDouble = createNativeAnimation();
+			const error: Error = new Error("Animation persistence failed.");
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+
+			nativeAnimation.persist.mockImplementationOnce((): void => {
+				throw error;
+			});
+
+			context.animate.mockReturnValueOnce(nativeAnimation);
+
+			expect(() => context.animation.prepare()).toThrow(error);
+			expect(nativeAnimation.cancel).toHaveBeenCalledOnce();
+		});
+
+		it("rejects invalid preparation positions", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			expect(() => context.animation.prepare(-1)).toThrow(RangeError);
+			expect(() => context.animation.prepare(NaN)).toThrow(RangeError);
+			expect(context.animate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("release", (): void => {
+		it("releases native effects without removing declarations", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.release();
+
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(context.animation.duration).toBe(2000);
+			expect(context.animation.keyframes).toHaveLength(1);
+		});
+
+		it("reconstructs released effects when preparation is requested again", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+			context.animation.release();
+
+			const prepared: boolean = context.animation.prepare(1000);
+
+			expect(prepared).toBe(true);
+			expect(context.animate).toHaveBeenCalledTimes(2);
+			expect(context.nativeAnimations[1]?.currentTime).toBe(1000);
+		});
+
+		it("supports repeated releasing without cancelling effects again", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			context.animation.prepare();
+
+			context.animation.release();
+			context.animation.release();
+
+			expect(context.nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+		});
+
+		it("does not request preparation after releasing empty animations", (): void => {
+			const context: NativeAnimationTestContext = createNativeContext();
+
+			context.animation.release();
+
+			expect(context.animation.prepare()).toBe(false);
+			expect(context.animate).not.toHaveBeenCalled();
 		});
 	});
 });

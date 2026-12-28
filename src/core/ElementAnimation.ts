@@ -1,9 +1,18 @@
+import type { ElementAnimationEffect } from "@/interfaces/ElementAnimationEffect";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { NormalizedCSSValue } from "@/types/NormalizedCSSValue";
+import { compileCSSKeyframes } from "@/utils/cssKeyframes";
+import { compileTransformKeyframes } from "@/utils/transformKeyframes";
 
 const INITIAL_TIME: number = 0;
 const EMPTY_SIZE: number = 0;
 const DEFAULT_EASING: string = "linear";
+
+const cancelAnimations = (animations: readonly Animation[]): void => {
+	for (const animation of animations) {
+		animation.cancel();
+	}
+};
 
 /**
  * Maintains the visual animation declarations associated with a DOM element.
@@ -71,6 +80,7 @@ export class ElementAnimation {
 			easing
 		});
 
+		this.dirty = true;
 		this.durationTime = Math.max(this.durationTime, time);
 	}
 
@@ -96,19 +106,88 @@ export class ElementAnimation {
 			}
 		}
 
+		this.dirty = true;
 		return true;
 	}
 
 	/**
-	 * Removes all visual animation declarations.
+	 * Prepares the native animation effects when the visual declarations change.
+	 *
+	 * Newly created effects are persisted and paused at the requested position.
+	 * Existing valid effects are reused without changing their playback state.
+	 *
+	 * If preparation fails, previously prepared effects remain available.
+	 *
+	 * @param position - The initial position of newly created effects in milliseconds.
+	 * @returns Whether the native animation effects were rebuilt.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 */
+	public prepare(position: number = INITIAL_TIME): boolean {
+		this.validateTime(position);
+
+		if (!this.dirty) {
+			return false;
+		}
+
+		const keyframes: readonly ElementKeyframe[] = this.keyframes;
+
+		const effects: readonly ElementAnimationEffect[] = [
+			...compileCSSKeyframes(keyframes, this.durationTime),
+			...compileTransformKeyframes(keyframes, this.durationTime)
+		];
+
+		const animations: Animation[] = [];
+
+		try {
+			for (const effect of effects) {
+				const animation: Animation = this.element.animate(effect.keyframes, effect.options);
+
+				animations.push(animation);
+
+				animation.persist();
+				animation.pause();
+				animation.currentTime = position;
+			}
+		} catch (error) {
+			cancelAnimations(animations);
+
+			throw error;
+		}
+
+		cancelAnimations(this.nativeAnimations);
+
+		this.nativeAnimations = animations;
+		this.dirty = false;
+
+		return true;
+	}
+
+	/**
+	 * Releases the native animation effects without removing their declarations.
+	 *
+	 * The effects will be reconstructed when preparation is requested again.
+	 */
+	public release(): void {
+		cancelAnimations(this.nativeAnimations);
+
+		this.nativeAnimations = [];
+		this.dirty = this.keyframesByTime.size !== EMPTY_SIZE;
+	}
+
+	/**
+	 * Removes all visual animation declarations and releases their native effects.
 	 */
 	public clear(): void {
 		this.keyframesByTime.clear();
 		this.durationTime = INITIAL_TIME;
+
+		this.release();
 	}
 
 	private readonly keyframesByTime: Map<number, ElementKeyframe[]> = new Map();
 	private durationTime: number = INITIAL_TIME;
+	private nativeAnimations: Animation[] = [];
+	private dirty: boolean = false;
 
 	private validateTime(time: number): void {
 		if (!Number.isFinite(time) || time < INITIAL_TIME) {
