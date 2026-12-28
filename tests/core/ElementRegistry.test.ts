@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
+import type { ElementAnimation } from "@/core/ElementAnimation";
 import { ElementRegistry } from "@/core/ElementRegistry";
+import { normalizeCSSProperties } from "@/utils/cssNormalization";
 
 const createQuerySelectorAll = (): Mock<(selector: string) => readonly EventTarget[]> => {
 	const querySelectorAll: Mock<(selector: string) => readonly EventTarget[]> = vi.fn();
@@ -34,10 +36,10 @@ describe("ElementRegistry", (): void => {
 			const registry: ElementRegistry = new ElementRegistry();
 			const element: EventTarget = new EventTarget();
 
-			const registered: readonly Element[] = registry.register(element);
+			const registered: readonly ElementAnimation[] = registry.register(element);
 
 			expect(registered).toHaveLength(1);
-			expect(registered[0]).toBe(element);
+			expect(registered[0]?.element).toBe(element);
 			expect(registry.size).toBe(1);
 			expect(registry.elements[0]).toBe(element);
 		});
@@ -60,12 +62,12 @@ describe("ElementRegistry", (): void => {
 
 			querySelectorAll.mockReturnValue([first, second]);
 
-			const registered: readonly Element[] = registry.register(".animated");
+			const registered: readonly ElementAnimation[] = registry.register(".animated");
 
 			expect(querySelectorAll).toHaveBeenCalledWith(".animated");
 			expect(registered).toHaveLength(2);
-			expect(registered[0]).toBe(first);
-			expect(registered[1]).toBe(second);
+			expect(registered[0]?.element).toBe(first);
+			expect(registered[1]?.element).toBe(second);
 			expect(registry.size).toBe(2);
 		});
 
@@ -124,7 +126,7 @@ describe("ElementRegistry", (): void => {
 			querySelectorAll.mockReturnValue([]);
 			vi.spyOn(console, "warn").mockImplementation((): void => {});
 
-			const registered: readonly Element[] = registry.register("#missing");
+			const registered: readonly ElementAnimation[] = registry.register("#missing");
 
 			expect(registered).toEqual([]);
 			expect(registry.size).toBe(0);
@@ -185,6 +187,20 @@ describe("ElementRegistry", (): void => {
 
 			expect(() => registry.register(element)).toThrow(TypeError);
 		});
+
+		it("reuses the existing animation for overlapping registrations", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+			const element: EventTarget = new EventTarget();
+			const querySelectorAll: Mock<(selector: string) => readonly EventTarget[]> = createQuerySelectorAll();
+
+			querySelectorAll.mockReturnValue([element]);
+
+			const direct: readonly ElementAnimation[] = registry.register(element);
+			const selected: readonly ElementAnimation[] = registry.register("#box");
+
+			expect(selected[0]).toBe(direct[0]);
+			expect(registry.size).toBe(1);
+		});
 	});
 
 	describe("elements", (): void => {
@@ -202,6 +218,29 @@ describe("ElementRegistry", (): void => {
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]).toBe(first);
 			expect(registry.elements).toHaveLength(2);
+		});
+	});
+
+	describe("animations", (): void => {
+		it("returns the animations associated with registered elements", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+			const first: readonly ElementAnimation[] = registry.register(new EventTarget());
+			const second: readonly ElementAnimation[] = registry.register(new EventTarget());
+
+			expect(registry.animations).toEqual([first[0], second[0]]);
+		});
+
+		it("returns an independent snapshot of registered animations", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+
+			registry.register(new EventTarget());
+
+			const snapshot: readonly ElementAnimation[] = registry.animations;
+
+			registry.register(new EventTarget());
+
+			expect(snapshot).toHaveLength(1);
+			expect(registry.animations).toHaveLength(2);
 		});
 	});
 
@@ -237,6 +276,21 @@ describe("ElementRegistry", (): void => {
 			registry.clear();
 
 			expect(registry.size).toBe(0);
+		});
+
+		it("clears the declarations of registered animations", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+			const animations: readonly ElementAnimation[] = registry.register(new EventTarget());
+
+			for (const animation of animations) {
+				animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			}
+
+			registry.clear();
+
+			expect(animations[0]?.duration).toBe(0);
+			expect(animations[0]?.keyframes).toEqual([]);
+			expect(registry.animations).toEqual([]);
 		});
 	});
 });

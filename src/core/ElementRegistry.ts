@@ -1,39 +1,46 @@
+import { ElementAnimation } from "@/core/ElementAnimation";
+
 const EMPTY_SIZE: number = 0;
 
 /**
- * Maintains a collection of unique DOM elements associated with a playable.
- *
- * Elements are identified by their DOM references rather than their
- * selectors.
+ * Maintains a collection of unique DOM elements and their animations
+ * associated with a playable.
  */
 export class ElementRegistry {
 	/**
 	 * Returns the number of registered elements.
 	 */
 	public get size(): number {
-		return this.registeredElements.size;
+		return this.registeredAnimations.size;
 	}
 
 	/**
 	 * Returns a snapshot of the registered elements in insertion order.
 	 */
 	public get elements(): readonly Element[] {
-		return [...this.registeredElements];
+		return [...this.registeredAnimations.keys()];
+	}
+
+	/**
+	 * Returns a snapshot of the registered element animations.
+	 */
+	public get animations(): readonly ElementAnimation[] {
+		return [...this.registeredAnimations.values()];
 	}
 
 	/**
 	 * Registers an element or all elements matching a CSS selector.
 	 *
-	 * Previously registered elements are not duplicated.
+	 * Previously registered elements reuse their existing animations.
 	 * Unmatched selectors produce a warning and return an empty collection.
 	 *
 	 * @param target - A DOM element or CSS selector.
-	 * @returns The elements resolved from the provided target.
+	 * @returns The element animations resolved from the provided target.
 	 * @throws {TypeError} If the target is neither an element nor a selector.
 	 * @throws {DOMException} If the selector syntax is invalid.
 	 * @throws {Error} If selector resolution is attempted without a document.
 	 */
-	public register(target: unknown): readonly Element[] {
+	public register(target: unknown): readonly ElementAnimation[] {
 		let elements: Element[];
 
 		if (typeof target === "string") {
@@ -54,21 +61,35 @@ export class ElementRegistry {
 			elements = [target];
 		}
 
+		const animations: ElementAnimation[] = [];
+
 		for (const element of elements) {
-			this.registeredElements.add(element);
+			let animation: ElementAnimation | undefined = this.registeredAnimations.get(element);
+
+			if (animation === undefined) {
+				animation = new ElementAnimation(element);
+
+				this.registeredAnimations.set(element, animation);
+			}
+
+			animations.push(animation);
 		}
 
-		return elements;
+		return animations;
 	}
 
 	/**
-	 * Removes all registered element references.
+	 * Clears all registered animations and removes their element references.
 	 *
 	 * Does not modify the elements or their styles.
 	 */
 	public clear(): void {
-		this.registeredElements.clear();
+		for (const animation of this.registeredAnimations.values()) {
+			animation.clear();
+		}
+
+		this.registeredAnimations.clear();
 	}
 
-	private readonly registeredElements: Set<Element> = new Set();
+	private readonly registeredAnimations: Map<Element, ElementAnimation> = new Map();
 }
