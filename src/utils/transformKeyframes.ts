@@ -31,7 +31,12 @@ interface StructuredTransformBlock {
 	readonly kind: "structured";
 	readonly startTime: number;
 	readonly keyframes: ElementKeyframe[];
-	readonly components: Map<string, string>;
+	components: ReadonlyMap<string, string>;
+}
+
+interface ResolvedStructuredPoint {
+	readonly components: ReadonlyMap<string, string>;
+	readonly easings: ReadonlyMap<string, string>;
 }
 
 type TransformBlock = TextualTransformBlock | StructuredTransformBlock;
@@ -40,6 +45,7 @@ const INITIAL_TIME: number = 0;
 const EMPTY_SIZE: number = 0;
 const FIRST_COMPONENT_INDEX: number = 0;
 const NO_COMPONENT_INDEX: number = -1;
+const SINGLE_COMPONENT_COUNT: number = 1;
 
 const TRANSFORM_PROPERTY: string = "transform";
 const IDENTITY_TRANSFORM: string = "none";
@@ -181,9 +187,65 @@ const serializeTransform = (components: ReadonlyMap<string, string>): string => 
 };
 
 const updateComponents = (components: Map<string, string>, declaration: StructuredDeclaration): void => {
-	for (const [component, value] of declaration.components) {
+	const updates: [string, string][] = Array.from(declaration.components.entries());
+
+	const existing: [string, string][] = updates.filter(([component]): boolean => components.has(component));
+
+	const currentOrder: string[] = Array.from(components.keys()).filter((component): boolean =>
+		declaration.components.has(component)
+	);
+
+	const reordered: boolean = existing.some(([component], index): boolean => component !== currentOrder[index]);
+
+	if (!reordered) {
+		for (const [component, value] of updates) {
+			components.set(component, value);
+		}
+
+		return;
+	}
+
+	const additions: [string, string][] = updates.filter(([component]): boolean => !components.has(component));
+
+	const entries: [string, string][] = Array.from(components.entries()).flatMap(
+		([component, value]): [string, string][] =>
+			declaration.components.has(component)
+				? existing.splice(FIRST_COMPONENT_INDEX, SINGLE_COMPONENT_COUNT)
+				: [[component, value]]
+	);
+
+	components.clear();
+
+	for (const [component, value] of [...entries, ...additions]) {
 		components.set(component, value);
 	}
+};
+
+const resolveStructuredPoint = (
+	previousComponents: ReadonlyMap<string, string>,
+	point: TransformPoint
+): ResolvedStructuredPoint => {
+	const components: Map<string, string> = new Map(previousComponents);
+	const easings: Map<string, string> = new Map();
+
+	for (const declaration of point.structured) {
+		updateComponents(components, declaration);
+
+		for (const component of declaration.components.keys()) {
+			easings.set(component, declaration.easing);
+		}
+	}
+
+	return {
+		components,
+		easings
+	};
+};
+
+const hasOrderChanged = (previous: ReadonlyMap<string, string>, current: ReadonlyMap<string, string>): boolean => {
+	const currentOrder: string[] = Array.from(current.keys());
+
+	return Array.from(previous.keys()).some((component, index): boolean => component !== currentOrder[index]);
 };
 
 const createTextualBlock = (startTime: number, initialValue: string | null): TextualTransformBlock => {
@@ -200,29 +262,31 @@ const createTextualBlock = (startTime: number, initialValue: string | null): Tex
 	};
 };
 
-const createStructuredBlock = (point: TransformPoint): StructuredTransformBlock => {
-	const components: Map<string, string> = new Map();
+const createStructuredBlock = (point: TransformPoint, resolved: ResolvedStructuredPoint): StructuredTransformBlock => ({
+	kind: "structured",
+	startTime: point.time,
+	keyframes: [createTransformKeyframe(INITIAL_TIME, resolved.components, DEFAULT_EASING)],
+	components: resolved.components
+});
 
-	for (const declaration of point.structured) {
-		updateComponents(components, declaration);
-	}
+const appendStructuredPoint = (
+	block: StructuredTransformBlock,
+	point: TransformPoint,
+	resolved: ResolvedStructuredPoint
+): void => {
+	for (const [component, value] of resolved.components) {
+		const easing: string | undefined = resolved.easings.get(component);
 
-	return {
-		kind: "structured",
-		startTime: point.time,
-		keyframes: [createTransformKeyframe(INITIAL_TIME, new Map(components), DEFAULT_EASING)],
-		components
-	};
-};
-
-const appendStructuredPoint = (block: StructuredTransformBlock, point: TransformPoint): void => {
-	for (const declaration of point.structured) {
-		updateComponents(block.components, declaration);
+		if (easing === undefined) {
+			continue;
+		}
 
 		block.keyframes.push(
-			createTransformKeyframe(point.time - block.startTime, declaration.components, declaration.easing)
+			createTransformKeyframe(point.time - block.startTime, new Map([[component, value]]), easing)
 		);
 	}
+
+	block.components = resolved.components;
 };
 
 const compileBlock = (block: TransformBlock, endTime: number): readonly ElementAnimationEffect[] => {
@@ -250,7 +314,12 @@ const compileBlock = (block: TransformBlock, endTime: number): readonly ElementA
 /**
  * Compiles textual and structured transformations into native animation effects.
  *
- * Full transformation transitions connect independent structured blocks.
+ * Full transformation transitions connect independent structured blocks
+ * and interpolate explicit component order changes.
+ *
+ * Components omitted during reordering retain their previously declared
+ * values and positions.
+ *
  * An implicit initial value is delegated to the native animation engine.
  *
  * @param keyframes - The visual declarations in chronological order.
@@ -286,29 +355,40 @@ export const compileTransformKeyframes = (
 				components: new Map()
 			};
 
-			appendStructuredPoint(block, point);
-		} else if (block.kind === "structured" && !point.reset) {
-			appendStructuredPoint(block, point);
+			appendStructuredPoint(block, point, resolveStructuredPoint(block.components, point));
 		} else {
-			const nextBlock: StructuredTransformBlock = createStructuredBlock(point);
+			const previousComponents: ReadonlyMap<string, string> =
+				block.kind === "structured" && !point.reset ? block.components : new Map();
 
-			if (block.kind === "structured") {
-				effects.push(...compileBlock(block, previousTime));
+			const resolved: ResolvedStructuredPoint = resolveStructuredPoint(previousComponents, point);
 
-				block = createTextualBlock(previousTime, serializeTransform(block.components));
+			if (
+				block.kind === "structured" &&
+				!point.reset &&
+				!hasOrderChanged(block.components, resolved.components)
+			) {
+				appendStructuredPoint(block, point, resolved);
+			} else {
+				const nextBlock: StructuredTransformBlock = createStructuredBlock(point, resolved);
+
+				if (block.kind === "structured") {
+					effects.push(...compileBlock(block, previousTime));
+
+					block = createTextualBlock(previousTime, serializeTransform(block.components));
+				}
+
+				block.keyframes.push(
+					createTransformKeyframe(
+						point.time - block.startTime,
+						serializeTransform(nextBlock.components),
+						point.easing
+					)
+				);
+
+				effects.push(...compileBlock(block, point.time));
+
+				block = nextBlock;
 			}
-
-			block.keyframes.push(
-				createTransformKeyframe(
-					point.time - block.startTime,
-					serializeTransform(nextBlock.components),
-					point.easing
-				)
-			);
-
-			effects.push(...compileBlock(block, point.time));
-
-			block = nextBlock;
 		}
 
 		previousTime = point.time;
