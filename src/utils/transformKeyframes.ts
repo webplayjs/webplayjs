@@ -57,14 +57,17 @@ const createTransformKeyframe = (time: number, value: NormalizedCSSValue, easing
  * The first component replaces the underlying transformation, while
  * subsequent components are composed additively.
  *
- * Components introduced after the initial position interpolate from
- * the neutral transformation.
+ * When the first component has no explicit initial value, its initial
+ * transformation is resolved by the native animation engine.
+ *
+ * Additional components without an explicit initial value interpolate
+ * from the neutral transformation.
  *
  * @param keyframes - The visual declarations in chronological order.
  * @param duration - The transformation block duration in milliseconds.
  * @returns The compiled native transformation effects.
  * @throws {TypeError} If the block contains a textual transformation.
- * @throws {RangeError} If the block lacks an explicit initial position or changes component order.
+ * @throws {RangeError} If the block changes component order.
  */
 export const compileStableTransformBlock = (
 	keyframes: readonly ElementKeyframe[],
@@ -83,10 +86,6 @@ export const compileStableTransformBlock = (
 			throw new TypeError("Stable transformation blocks require structured transformations.");
 		}
 
-		if (tracks.size === EMPTY_SIZE && keyframe.time !== INITIAL_TIME) {
-			throw new RangeError("A stable transformation block must start at zero.");
-		}
-
 		let previousIndex: number = NO_COMPONENT_INDEX;
 
 		for (const [component, value] of transform) {
@@ -98,7 +97,7 @@ export const compileStableTransformBlock = (
 					keyframes: []
 				};
 
-				if (keyframe.time > INITIAL_TIME) {
+				if (keyframe.time > INITIAL_TIME && track.index !== FIRST_COMPONENT_INDEX) {
 					track.keyframes.push(createTransformKeyframe(INITIAL_TIME, IDENTITY_TRANSFORM, DEFAULT_EASING));
 				}
 
@@ -279,32 +278,35 @@ export const compileTransformKeyframes = (
 			}
 
 			block.keyframes.push(createTransformKeyframe(point.time - block.startTime, point.textual, point.easing));
-		} else if (block?.kind === "structured" && !point.reset) {
+		} else if (block === null) {
+			block = {
+				kind: "structured",
+				startTime: INITIAL_TIME,
+				keyframes: [],
+				components: new Map()
+			};
+
+			appendStructuredPoint(block, point);
+		} else if (block.kind === "structured" && !point.reset) {
 			appendStructuredPoint(block, point);
 		} else {
 			const nextBlock: StructuredTransformBlock = createStructuredBlock(point);
 
-			if (block?.kind === "structured") {
+			if (block.kind === "structured") {
 				effects.push(...compileBlock(block, previousTime));
 
 				block = createTextualBlock(previousTime, serializeTransform(block.components));
 			}
 
-			if (block === null && point.time > INITIAL_TIME) {
-				block = createTextualBlock(INITIAL_TIME, null);
-			}
+			block.keyframes.push(
+				createTransformKeyframe(
+					point.time - block.startTime,
+					serializeTransform(nextBlock.components),
+					point.easing
+				)
+			);
 
-			if (block !== null) {
-				block.keyframes.push(
-					createTransformKeyframe(
-						point.time - block.startTime,
-						serializeTransform(nextBlock.components),
-						point.easing
-					)
-				);
-
-				effects.push(...compileBlock(block, point.time));
-			}
+			effects.push(...compileBlock(block, point.time));
 
 			block = nextBlock;
 		}
