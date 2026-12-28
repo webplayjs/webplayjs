@@ -471,5 +471,186 @@ describe("transformKeyframes", (): void => {
 			expect(effects[2]?.options.delay).toBe(0);
 			expect(effects[2]?.options.composite).toBe("add");
 		});
+
+		it("reorders explicitly declared components while preserving omitted positions", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 100, scale: 2, rotate: 45 }
+				}),
+				createKeyframe(4000, {
+					transform: { rotate: 90, translateX: 200 }
+				})
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 4000);
+
+			expect(effects).toHaveLength(7);
+
+			expect(effects[3]?.keyframes).toEqual([
+				{
+					offset: 0,
+					transform: "translateX(100px) scale(2) rotate(45deg)",
+					easing: "linear"
+				},
+				{
+					offset: 1,
+					transform: "rotate(90deg) scale(2) translateX(200px)",
+					easing: "linear"
+				}
+			]);
+
+			expect(effects[3]?.options.duration).toBe(4000);
+			expect(effects[4]?.keyframes[0]?.transform).toBe("rotate(90deg)");
+			expect(effects[5]?.keyframes[0]?.transform).toBe("scale(2)");
+			expect(effects[6]?.keyframes[0]?.transform).toBe("translateX(200px)");
+			expect(effects[4]?.options.delay).toBe(4000);
+			expect(effects[4]?.options.composite).toBe("replace");
+		});
+
+		it("appends new components after reordering existing components", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 100, scale: 2, rotate: 45 }
+				}),
+				createKeyframe(2000, {
+					transform: { rotate: 90, translateX: 200, skewX: 10 }
+				})
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 2000);
+
+			expect(effects).toHaveLength(8);
+			expect(effects[3]?.keyframes[1]?.transform).toBe("rotate(90deg) scale(2) translateX(200px) skewX(10deg)");
+		});
+
+		it("resolves the final component order at the initial position", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 100, rotate: 45 }
+				}),
+				createKeyframe(0, {
+					transform: { rotate: 90, translateX: 200 }
+				})
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 0);
+
+			expect(effects).toHaveLength(2);
+			expect(effects[0]?.keyframes[0]?.transform).toBe("rotate(90deg)");
+			expect(effects[1]?.keyframes[0]?.transform).toBe("translateX(200px)");
+			expect(effects[0]?.options.composite).toBe("replace");
+			expect(effects[1]?.options.composite).toBe("add");
+		});
+
+		it("continues independent component interpolation after reordering", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 0, scale: 1, rotate: 0 }
+				}),
+				createKeyframe(2000, {
+					transform: { translateX: 100, rotate: 45 }
+				}),
+				createKeyframe(
+					4000,
+					{
+						transform: { rotate: 90, translateX: 200 }
+					},
+					"ease-in"
+				),
+				createKeyframe(6000, {
+					transform: { scale: 2 }
+				})
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 6000);
+
+			expect(effects).toHaveLength(7);
+
+			expect(effects[3]?.keyframes).toEqual([
+				{
+					offset: 0,
+					transform: "translateX(100px) scale(1) rotate(45deg)",
+					easing: "ease-in"
+				},
+				{
+					offset: 1,
+					transform: "rotate(90deg) scale(1) translateX(200px)",
+					easing: "linear"
+				}
+			]);
+
+			expect(effects[3]?.options.delay).toBe(2000);
+			expect(effects[3]?.options.duration).toBe(2000);
+
+			expect(effects[5]?.keyframes).toEqual([
+				{ offset: 0, transform: "scale(1)", easing: "linear" },
+				{ offset: 1, transform: "scale(2)", easing: "linear" }
+			]);
+
+			expect(effects[5]?.options.delay).toBe(4000);
+			expect(effects[5]?.options.duration).toBe(2000);
+			expect(effects[5]?.options.composite).toBe("add");
+		});
+
+		it("avoids unnecessary reordering when the original order is restored at the same position", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 0, rotate: 0 }
+				}),
+				createKeyframe(2000, {
+					transform: { rotate: 45, translateX: 100 }
+				}),
+				createKeyframe(2000, {
+					transform: { translateX: 200, rotate: 90 }
+				})
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 2000);
+
+			expect(effects).toHaveLength(2);
+			expect(effects[0]?.keyframes[1]?.transform).toBe("translateX(200px)");
+			expect(effects[1]?.keyframes[1]?.transform).toBe("rotate(90deg)");
+		});
+
+		it("preserves the last easing declared for each component at the same position", (): void => {
+			const keyframes: ElementKeyframe[] = [
+				createKeyframe(0, {
+					transform: { translateX: 0, rotate: 0 }
+				}),
+				createKeyframe(
+					2000,
+					{
+						transform: { rotate: 45 }
+					},
+					"ease-in"
+				),
+				createKeyframe(
+					2000,
+					{
+						transform: { translateX: 100 }
+					},
+					"step-end"
+				),
+				createKeyframe(
+					2000,
+					{
+						transform: { rotate: 90 }
+					},
+					"ease-out"
+				)
+			];
+
+			const effects: readonly ElementAnimationEffect[] = compileTransformKeyframes(keyframes, 2000);
+
+			expect(effects).toHaveLength(2);
+			expect(effects[0]?.keyframes).toEqual([
+				{ offset: 0, transform: "translateX(0px)", easing: "step-end" },
+				{ offset: 1, transform: "translateX(100px)", easing: "linear" }
+			]);
+			expect(effects[1]?.keyframes).toEqual([
+				{ offset: 0, transform: "rotate(0deg)", easing: "ease-out" },
+				{ offset: 1, transform: "rotate(90deg)", easing: "linear" }
+			]);
+		});
 	});
 });
