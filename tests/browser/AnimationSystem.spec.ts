@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import type { ElementAnimation } from "@/core/ElementAnimation";
 import type { ElementRegistry } from "@/core/ElementRegistry";
+import type { Playable } from "@/core/Playable";
 
 interface CSSSample {
 	left: number;
@@ -727,5 +728,138 @@ test.describe("AnimationSystem", (): void => {
 			reconstructed: true,
 			cleared: true
 		});
+	});
+
+	test("applies initial visual declarations and defers future keyframe preparation", async ({
+		page
+	}): Promise<void> => {
+		const result: {
+			initial: number;
+			deferred: boolean;
+			firstPosition: number;
+			secondPosition: number;
+		} = await page.evaluate(() => {
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			const playable: Playable = new window.temporalCore.playableClass();
+
+			try {
+				playable.element(element).at(0, { opacity: 0 });
+
+				const initial: number = Number.parseFloat(getComputedStyle(element).opacity);
+				const initialAnimation: Animation | undefined = element.getAnimations()[0];
+
+				playable.element(element).at(2, { opacity: 1 }).at(4, { opacity: 0 });
+
+				const deferred: boolean =
+					initialAnimation !== undefined && element.getAnimations()[0] === initialAnimation;
+
+				playable.seek(1);
+
+				const firstPosition: number = Number.parseFloat(getComputedStyle(element).opacity);
+
+				playable.seek(3);
+
+				const secondPosition: number = Number.parseFloat(getComputedStyle(element).opacity);
+
+				return {
+					initial,
+					deferred,
+					firstPosition,
+					secondPosition
+				};
+			} finally {
+				playable.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			initial: 0,
+			deferred: true,
+			firstPosition: 0.5,
+			secondPosition: 0.5
+		});
+	});
+
+	test("reconstructs visual declarations at the current playable position", async ({ page }): Promise<void> => {
+		const result: number[] = await page.evaluate((): number[] => {
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			const playable: Playable = new window.temporalCore.playableClass();
+
+			const sample = (): number => Number.parseFloat(getComputedStyle(element).opacity);
+
+			try {
+				playable.at(2).element(element, { opacity: 0 });
+
+				playable.seek(1);
+
+				const initial: number = sample();
+
+				playable.at(1).element(element, { opacity: 0.25 });
+
+				const modified: number = sample();
+
+				playable.at(0).element(element, { opacity: 0.5 });
+
+				const preservedPosition: number = sample();
+
+				playable.stop();
+
+				const stopped: number = sample();
+
+				playable.finish();
+
+				const finished: number = sample();
+
+				return [initial, modified, preservedPosition, stopped, finished];
+			} finally {
+				playable.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual([0.5, 0.25, 0.25, 0.5, 0]);
+	});
+
+	test("restores underlying styles when clearing visual declarations", async ({ page }): Promise<void> => {
+		const result: number[] = await page.evaluate((): number[] => {
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			const playable: Playable = new window.temporalCore.playableClass();
+
+			const sample = (): number => Number.parseFloat(getComputedStyle(element).opacity);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(2, { opacity: 1 }).at(4, { opacity: 0 });
+
+				playable.seek(2);
+
+				const original: number = sample();
+
+				playable.clearAt(2);
+
+				const reconstructed: number = sample();
+
+				playable.clearAt(4);
+				playable.clearAt(0);
+
+				const restored: number = sample();
+
+				return [original, reconstructed, restored, playable.duration, element.getAnimations().length];
+			} finally {
+				playable.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual([1, 0, 1, 0, 0]);
 	});
 });

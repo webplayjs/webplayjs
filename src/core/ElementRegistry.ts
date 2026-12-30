@@ -72,11 +72,20 @@ export class ElementRegistry {
 	 *
 	 * @param elements - The elements associated with the declaration.
 	 * @param keyframe - The normalized visual declaration.
+	 * @returns The element animations affected by the declaration.
 	 */
-	public addKeyframe(elements: readonly Element[], keyframe: ElementKeyframe): void {
+	public addKeyframe(elements: readonly Element[], keyframe: ElementKeyframe): readonly ElementAnimation[] {
+		const animations: ElementAnimation[] = [];
+
 		for (const element of elements) {
-			this.registerElement(element).addKeyframe(keyframe.time, keyframe.properties, keyframe.easing);
+			const animation: ElementAnimation = this.registerElement(element);
+
+			animation.addKeyframe(keyframe.time, keyframe.properties, keyframe.easing);
+
+			animations.push(animation);
 		}
+
+		return animations;
 	}
 
 	/**
