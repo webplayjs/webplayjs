@@ -1,9 +1,11 @@
-import { describe, expect, it, type Mock, vi } from "vitest";
+import { describe, expect, it, type Mock, type MockInstance, vi } from "vitest";
 
 import { ElementAnimation } from "@/core/ElementAnimation";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { NormalizedCSSValue } from "@/types/NormalizedCSSValue";
 import { normalizeCSSProperties } from "@/utils/cssNormalization";
+
+import { createFakeAnimation, createFakeElement } from "../helpers/createFakeElement";
 
 const createAnimation = (): ElementAnimation => {
 	const element: Element = new EventTarget() as unknown as Element;
@@ -300,6 +302,82 @@ describe("ElementAnimation", (): void => {
 			expect(context.animation.duration).toBe(0);
 			expect(context.animation.keyframes).toEqual([]);
 			expect(context.animation.prepare()).toBe(false);
+		});
+
+		it("commits native effects at the requested position before releasing them", (): void => {
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const operations: string[] = [];
+
+			vi.spyOn(nativeAnimation, "commitStyles").mockImplementation((): void => {
+				expect(nativeAnimation.currentTime).toBe(1000);
+
+				operations.push("commit");
+			});
+
+			vi.spyOn(nativeAnimation, "cancel").mockImplementation((): void => {
+				operations.push("cancel");
+			});
+
+			const animation: ElementAnimation = new ElementAnimation(element);
+
+			animation.addKeyframe(2000, new Map([["opacity", "1"]]));
+			animation.prepare();
+
+			animation.clear(1000);
+
+			expect(operations).toEqual(["commit", "cancel"]);
+			expect(animation.duration).toBe(0);
+			expect(animation.keyframes).toEqual([]);
+		});
+
+		it("releases native effects when committing their styles fails", (): void => {
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const error: Error = new Error("Unable to commit styles.");
+
+			vi.spyOn(nativeAnimation, "commitStyles").mockImplementation((): void => {
+				throw error;
+			});
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			const warning: MockInstance<typeof console.warn> = vi
+				.spyOn(console, "warn")
+				.mockImplementation((): void => {});
+
+			try {
+				const animation: ElementAnimation = new ElementAnimation(element);
+
+				animation.addKeyframe(2000, new Map([["opacity", "1"]]));
+				animation.prepare();
+
+				animation.clear(1000);
+
+				expect(cancel).toHaveBeenCalledTimes(1);
+				expect(warning).toHaveBeenCalledWith("Unable to preserve native animation styles.", error);
+				expect(animation.duration).toBe(0);
+				expect(animation.keyframes).toEqual([]);
+			} finally {
+				warning.mockRestore();
+			}
+		});
+
+		it("rejects invalid preservation positions without removing declarations", (): void => {
+			const element: Element = createFakeElement();
+			const animation: ElementAnimation = new ElementAnimation(element);
+
+			animation.addKeyframe(2000, new Map([["opacity", "1"]]));
+
+			expect(() => animation.clear(-1)).toThrow(RangeError);
+			expect(animation.duration).toBe(2000);
+			expect(animation.keyframes).toHaveLength(1);
 		});
 	});
 

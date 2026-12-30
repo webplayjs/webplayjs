@@ -1173,4 +1173,90 @@ test.describe("AnimationSystem", (): void => {
 			preservedInlineStyle: true
 		});
 	});
+
+	test("preserves composed visual styles and responsive values after cleanup", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate((): Record<string, boolean> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const container: HTMLDivElement = document.createElement("div");
+			const element: HTMLDivElement = document.createElement("div");
+
+			container.style.width = "1000px";
+			element.style.width = "50%";
+
+			container.append(element);
+			document.body.append(container);
+
+			try {
+				playable
+					.element(element)
+					.at(0, {
+						opacity: 0,
+						transform: {
+							translateX: 0,
+							rotate: 0,
+							scale: 1
+						}
+					})
+					.at(2, {
+						opacity: 0.8,
+						width: 600,
+						transform: {
+							translateX: 200
+						}
+					})
+					.at(4, {
+						opacity: 1,
+						transform: {
+							rotate: 90,
+							scale: 3
+						}
+					});
+
+				playable.seek(1);
+
+				const beforeOpacity: string = getComputedStyle(element).opacity;
+				const beforeTransform: string = getComputedStyle(element).transform;
+				const beforeWidth: string = getComputedStyle(element).width;
+
+				playable.clear();
+
+				const opacityPreserved: boolean = getComputedStyle(element).opacity === beforeOpacity;
+				const transformPreserved: boolean = getComputedStyle(element).transform === beforeTransform;
+				const widthPreserved: boolean =
+					beforeWidth === "550px" && getComputedStyle(element).width === beforeWidth;
+
+				container.style.width = "800px";
+
+				const responsivePreserved: boolean = getComputedStyle(element).width === "500px";
+
+				return {
+					opacityPreserved,
+					transformPreserved,
+					widthPreserved,
+					responsivePreserved,
+					animationsReleased: element.getAnimations().length === 0,
+					durationCleared: playable.duration === 0,
+					stateReset: playable.state === window.temporalCore.playbackState.Stopped,
+					schedulerStopped: !scheduler.isRunning
+				};
+			} finally {
+				playable.clear();
+				scheduler.clear();
+				container.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			opacityPreserved: true,
+			transformPreserved: true,
+			widthPreserved: true,
+			responsivePreserved: true,
+			animationsReleased: true,
+			durationCleared: true,
+			stateReset: true,
+			schedulerStopped: true
+		});
+	});
 });

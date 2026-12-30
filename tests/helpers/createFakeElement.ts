@@ -6,7 +6,8 @@ export const createFakeAnimation = (): Animation =>
 		persist: (): void => {},
 		play: (): void => {},
 		pause: (): void => {},
-		cancel: (): void => {}
+		cancel: (): void => {},
+		commitStyles: (): void => {}
 	}) as unknown as Animation;
 
 export const createFakeElement = (): Element =>

@@ -1872,7 +1872,13 @@ export class Playable {
 		}
 	}
 
-	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
+	private clearBranch(
+		cascade: boolean,
+		transitions: PlaybackTransition[],
+		timestamp: number = this.operationTimestamp ?? this.scheduler.currentTime
+	): void {
+		this.elementRegistry?.clear(Math.min(this.getPlaybackPositionAt(timestamp).position, this.durationTime));
+
 		this.clock.stop();
 		this.clock.setBackward(false);
 		this.cancelUpdate();
@@ -1880,7 +1886,6 @@ export class Playable {
 		this.notificationGeneration = Symbol();
 		this.events.clear();
 		this.timeline.clear();
-		this.elementRegistry?.clear();
 		this.elementRegistry = null;
 		this.elementDurationTime = INITIAL_TIME;
 		this.childTracks.clear();
@@ -1914,7 +1919,10 @@ export class Playable {
 			child.parentInstructionId = null;
 
 			if (cascade) {
-				child.clearBranch(true, transitions);
+				const childTimestamp: number =
+					child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
+
+				child.clearBranch(true, transitions, childTimestamp);
 			} else {
 				child.restoreLocalDirection();
 				child.reconcilePlayback(transitions, false, child.operationTimestamp);
