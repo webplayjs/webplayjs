@@ -1,5 +1,6 @@
 import { ChildPlaybackTrack } from "@/core/ChildPlaybackTrack";
 import { Clock } from "@/core/Clock";
+import type { ElementAnimation } from "@/core/ElementAnimation";
 import { ElementRegistry } from "@/core/ElementRegistry";
 import { ElementSelection } from "@/core/ElementSelection";
 import { EventEmitter } from "@/core/EventEmitter";
@@ -402,15 +403,27 @@ export class Playable {
 
 		this.timeline.clearAt(milliseconds, markersOnly);
 
+		const animations: ElementAnimation[] = [];
+
 		if (!markersOnly && this.elementRegistry !== null) {
 			for (const animation of this.elementRegistry.animations) {
-				animation.clearAt(milliseconds);
+				if (animation.clearAt(milliseconds)) {
+					animations.push(animation);
+				}
 			}
 
 			this.elementDurationTime = elementDuration;
 		}
 
-		Playable.applyDurationUpdates(updates, this);
+		Playable.applyDurationUpdates(
+			updates,
+			this,
+			animations.length === EMPTY_SIZE
+				? undefined
+				: (): void => {
+						this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime), animations);
+					}
+		);
 	}
 
 	/**
@@ -840,6 +853,8 @@ export class Playable {
 			this.playbackIntent = PlaybackState.Finished;
 			this.playbackState = PlaybackState.Finished;
 
+			this.positionElementAnimations(finalPosition.position);
+
 			notifications.push(this.createPlaybackNotification("finish"));
 		}
 
@@ -1072,6 +1087,8 @@ export class Playable {
 			}
 		}
 
+		this.positionElementAnimations(state.position.position);
+
 		if (
 			stopContext !== undefined &&
 			state.state === PlaybackState.Stopped &&
@@ -1232,7 +1249,11 @@ export class Playable {
 		}
 	}
 
-	private static applyDurationUpdates(updates: readonly PlayableDurationUpdate[], timelineOwner?: Playable): void {
+	private static applyDurationUpdates(
+		updates: readonly PlayableDurationUpdate[],
+		timelineOwner?: Playable,
+		beforeNotifications?: () => void
+	): void {
 		const notifications: (() => void)[] = [];
 
 		for (const update of updates) {
@@ -1263,7 +1284,11 @@ export class Playable {
 			timelineOwner?.refreshDeadline();
 		}
 
-		Playable.dispatchPlaybackNotifications(notifications);
+		try {
+			beforeNotifications?.();
+		} finally {
+			Playable.dispatchPlaybackNotifications(notifications);
+		}
 	}
 
 	private notifyDurationChange(): void {
@@ -1288,6 +1313,18 @@ export class Playable {
 		return this.animationRegistry.register(target).map((animation): Element => animation.element);
 	}
 
+	private positionElementAnimations(position: number, animations?: readonly ElementAnimation[]): void {
+		const targets: readonly ElementAnimation[] | undefined = animations ?? this.elementRegistry?.animations;
+
+		if (targets === undefined) {
+			return;
+		}
+
+		for (const animation of targets) {
+			animation.pauseAt(position);
+		}
+	}
+
 	private registerElementKeyframe(
 		elements: readonly Element[],
 		keyframe: ElementKeyframe,
@@ -1304,14 +1341,26 @@ export class Playable {
 				? []
 				: Playable.prepareDurationUpdates(this, this.timeline.duration, new Map(), duration);
 
-		this.animationRegistry.addKeyframe(elements, keyframe);
+		const animations: readonly ElementAnimation[] = this.animationRegistry.addKeyframe(elements, keyframe);
+
 		this.elementDurationTime = duration;
 
 		if (markerId !== null) {
 			this.timeline.remove(markerId);
 		}
 
-		Playable.applyDurationUpdates(updates);
+		const updateVisualState: boolean =
+			keyframe.time === INITIAL_TIME || this.playbackState !== PlaybackState.Stopped;
+
+		Playable.applyDurationUpdates(
+			updates,
+			undefined,
+			updateVisualState
+				? (): void => {
+						this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime), animations);
+					}
+				: undefined
+		);
 
 		return true;
 	}
@@ -1550,6 +1599,10 @@ export class Playable {
 
 		this.playbackState = PlaybackState.Paused;
 
+		if (this.elementRegistry !== null) {
+			this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime));
+		}
+
 		return true;
 	}
 
@@ -1576,6 +1629,8 @@ export class Playable {
 			this.initialStatePrepared = isInitial;
 		}
 
+		this.positionElementAnimations(position.position);
+
 		return position;
 	}
 
@@ -1599,6 +1654,10 @@ export class Playable {
 				this.pauseAllRequested = false;
 
 				if (this.playbackState !== PlaybackState.Playing) {
+					if (this.elementRegistry !== null) {
+						this.positionElementAnimations(this.getPlaybackPositionAt(timestamp).position);
+					}
+
 					this.clock.start(timestamp);
 					this.playbackState = PlaybackState.Playing;
 

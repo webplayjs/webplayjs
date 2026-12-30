@@ -7,6 +7,8 @@ import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 
+import { createFakeElement } from "../helpers/createFakeElement";
+
 const getTimeline = (playable: Playable): Timeline => {
 	const timeline: unknown = Reflect.get(playable, "timeline");
 
@@ -159,8 +161,6 @@ describe("TimelinePoint", (): void => {
 	});
 
 	describe("element", (): void => {
-		const createElement = (): Element => new EventTarget() as unknown as Element;
-
 		beforeEach((): void => {
 			vi.stubGlobal("Element", EventTarget);
 		});
@@ -173,7 +173,7 @@ describe("TimelinePoint", (): void => {
 			const playable: Playable = new Playable();
 			const point: TimelinePoint = playable.at(5);
 
-			const result: TimelinePoint = point.element(createElement(), {
+			const result: TimelinePoint = point.element(createFakeElement(), {
 				opacity: 0
 			});
 
@@ -187,8 +187,8 @@ describe("TimelinePoint", (): void => {
 			const point: TimelinePoint = playable.at(5);
 
 			const result: TimelinePoint = point
-				.element(createElement(), { opacity: 0 })
-				.element(createElement(), { left: 100 });
+				.element(createFakeElement(), { opacity: 0 })
+				.element(createFakeElement(), { left: 100 });
 
 			expect(result).toBe(point);
 			expect(playable.duration).toBe(5);
@@ -196,7 +196,7 @@ describe("TimelinePoint", (): void => {
 
 		it("supports chaining visual declarations at absolute temporal positions", (): void => {
 			const playable: Playable = new Playable();
-			const element: Element = createElement();
+			const element: Element = createFakeElement();
 
 			playable.at(2).element(element, { opacity: 0 }).atMillis(3500).element(element, { opacity: 1 });
 
@@ -206,7 +206,7 @@ describe("TimelinePoint", (): void => {
 		it("supports visual declarations at the initial position", (): void => {
 			const playable: Playable = new Playable();
 
-			playable.at(0).element(createElement(), { opacity: 0 });
+			playable.at(0).element(createFakeElement(), { opacity: 0 });
 
 			expect(playable.duration).toBe(0);
 		});
@@ -216,7 +216,7 @@ describe("TimelinePoint", (): void => {
 
 			const point: TimelinePoint = playable.at(5);
 
-			const result: TimelinePoint = point.element(createElement(), { opacity: 1 }, { easing: "step-end" });
+			const result: TimelinePoint = point.element(createFakeElement(), { opacity: 1 }, { easing: "step-end" });
 
 			expect(result).toBe(point);
 			expect(playable.duration).toBe(5);
@@ -224,7 +224,7 @@ describe("TimelinePoint", (): void => {
 
 		it("shares the duration with element selections", (): void => {
 			const playable: Playable = new Playable();
-			const element: Element = createElement();
+			const element: Element = createFakeElement();
 
 			playable.element(element).at(2, { opacity: 0 });
 			playable.at(5).element(element, { opacity: 1 });
@@ -243,7 +243,7 @@ describe("TimelinePoint", (): void => {
 			child.at(5);
 			parent.addChild(child);
 
-			parent.at(2).element(createElement(), { opacity: 0 }).play(child);
+			parent.at(2).element(createFakeElement(), { opacity: 0 }).play(child);
 
 			expect(parent.duration).toBe(7);
 		});
@@ -253,7 +253,7 @@ describe("TimelinePoint", (): void => {
 
 			const point: TimelinePoint = playable.at(5);
 
-			const result: TimelinePoint = point.element(createElement(), { opacity: 0 }).call((): void => {});
+			const result: TimelinePoint = point.element(createFakeElement(), { opacity: 0 }).call((): void => {});
 
 			expect(result).toBe(point);
 			expect(playable.duration).toBe(5);
@@ -266,11 +266,11 @@ describe("TimelinePoint", (): void => {
 			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
 
 			try {
-				point.element(createElement(), { opacity: 0 });
+				point.element(createFakeElement(), { opacity: 0 });
 
 				expect(remove).toHaveBeenCalledTimes(1);
 
-				point.element(createElement(), { opacity: 1 });
+				point.element(createFakeElement(), { opacity: 1 });
 
 				expect(remove).toHaveBeenCalledTimes(1);
 				expect(playable.duration).toBe(5);
@@ -286,12 +286,12 @@ describe("TimelinePoint", (): void => {
 			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
 
 			try {
-				point.element(createElement(), {});
+				point.element(createFakeElement(), {});
 
 				expect(remove).not.toHaveBeenCalled();
 				expect(playable.duration).toBe(5);
 
-				point.element(createElement(), { opacity: 0 });
+				point.element(createFakeElement(), { opacity: 0 });
 
 				expect(remove).toHaveBeenCalledTimes(1);
 			} finally {
@@ -319,7 +319,7 @@ describe("TimelinePoint", (): void => {
 				expect(warning).toHaveBeenCalledTimes(1);
 				expect(remove).not.toHaveBeenCalled();
 
-				point.element(createElement(), { opacity: 0 });
+				point.element(createFakeElement(), { opacity: 0 });
 
 				expect(remove).toHaveBeenCalledTimes(1);
 				expect(playable.duration).toBe(5);
@@ -336,11 +336,11 @@ describe("TimelinePoint", (): void => {
 			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
 
 			try {
-				expect(() => point.element(createElement(), { left: Infinity })).toThrow(RangeError);
+				expect(() => point.element(createFakeElement(), { left: Infinity })).toThrow(RangeError);
 
 				expect(remove).not.toHaveBeenCalled();
 
-				point.element(createElement(), { left: 100 });
+				point.element(createFakeElement(), { left: 100 });
 
 				expect(remove).toHaveBeenCalledTimes(1);
 			} finally {
@@ -351,7 +351,7 @@ describe("TimelinePoint", (): void => {
 		it("preserves visual declarations when clearing only markers", (): void => {
 			const playable: Playable = new Playable();
 
-			playable.at(5).element(createElement(), { opacity: 0 });
+			playable.at(5).element(createFakeElement(), { opacity: 0 });
 
 			playable.clearAt(5, { markersOnly: true });
 
@@ -366,13 +366,13 @@ describe("TimelinePoint", (): void => {
 			const playable: Playable = new Playable();
 			const point: TimelinePoint = playable.at(5);
 
-			point.element(createElement(), { opacity: 0 });
+			point.element(createFakeElement(), { opacity: 0 });
 
 			playable.clearAt(5);
 
 			expect(playable.duration).toBe(0);
 
-			point.element(createElement(), { opacity: 1 });
+			point.element(createFakeElement(), { opacity: 1 });
 
 			expect(playable.duration).toBe(5);
 		});
