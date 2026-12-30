@@ -6264,5 +6264,216 @@ describe("Playable", (): void => {
 				parent.clear();
 			}
 		});
+
+		it("synchronizes native animations across normal playback iterations", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 3 });
+
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(play).toHaveBeenCalledTimes(1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(play).toHaveBeenCalledTimes(3);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(play).toHaveBeenCalledTimes(3);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("synchronizes native animations across reverse playback iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 2, mode: "reverse" });
+
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+		});
+
+		it("alternates native animation direction during ping-pong playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 3, mode: "pingPong" });
+
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(animation.currentTime).toBe(2000);
+		});
+
+		it("compensates for delayed evaluation across native animation iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop();
+
+			const before: number = performance.now();
+
+			advance(environment, 5500);
+
+			const after: number = performance.now();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(1.5);
+			expect(play).toHaveBeenCalledTimes(3);
+			expect(animation.currentTime).toBe(0);
+			expect(Number(animation.startTime)).toBeGreaterThanOrEqual(before - 1500);
+			expect(Number(animation.startTime)).toBeLessThanOrEqual(after - 1500);
+
+			playable.stop();
+		});
+
+		it("synchronizes native animations before executing iteration entry triggers", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			const positions: number[] = [];
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.at(0, (): void => {
+				positions.push(Number(animation.currentTime));
+			});
+
+			positions.length = 0;
+
+			playable.at(1, (): void => {
+				expect(play).toHaveBeenCalledTimes(1);
+			});
+
+			playable.loop({ iterations: 2 });
+
+			advance(environment, 2000);
+
+			expect(positions).toEqual([0]);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			playable.stop();
+		});
+
+		it("synchronizes native animations when traversing child iterations backwards", (): void => {
+			const { playable: parent, environment, scheduler }: PlayableTestContext = createContext(10);
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			child.element(element).at(2, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(1).loop(child, { iterations: 3 });
+
+			parent.seek(5.5);
+			parent.reverse();
+
+			expect(child.currentTime).toBe(0.5);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 500);
+
+			expect(child.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			parent.stop();
+		});
+
+		it("does not schedule iteration boundaries for exclusively initial visual declarations", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext(2);
+
+			const element: Element = createFakeElement();
+
+			playable.element(element).at(0, { opacity: 1 });
+
+			playable.loop();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(scheduler.size).toBe(0);
+
+			playable.stop();
+		});
 	});
 });

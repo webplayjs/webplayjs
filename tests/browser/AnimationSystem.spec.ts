@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { ElementAnimation } from "@/core/ElementAnimation";
 import type { ElementRegistry } from "@/core/ElementRegistry";
 import type { Playable } from "@/core/Playable";
+import type { Scheduler } from "@/core/Scheduler";
 
 interface CSSSample {
 	left: number;
@@ -984,6 +985,122 @@ test.describe("AnimationSystem", (): void => {
 			startedFromEnd: true,
 			progressedBackward: true,
 			finishedAtStart: true
+		});
+	});
+
+	test("restarts completed native animations at playable iteration boundaries", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(5, { opacity: 1 });
+
+				playable.at(10);
+
+				playable.loop();
+				playable.seek(9.8);
+
+				const animation: Animation | undefined = element.getAnimations().at(0);
+
+				if (animation === undefined) {
+					throw new Error("Expected a native animation.");
+				}
+
+				const preservedFinalValue: boolean = Number(getComputedStyle(element).opacity) === 1;
+
+				for (let attempt: number = 0; attempt < 60; attempt++) {
+					if (Number(animation.currentTime) < 5000) {
+						break;
+					}
+
+					await window.temporalCore.waitForFrames();
+				}
+
+				return {
+					preservedFinalValue,
+					restarted: Number(animation.currentTime) < 5000,
+					interpolating: Number(getComputedStyle(element).opacity) < 1,
+					reused: element.getAnimations().at(0) === animation,
+					playing: playable.state === window.temporalCore.playbackState.Playing
+				};
+			} finally {
+				playable.clear();
+				scheduler.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			preservedFinalValue: true,
+			restarted: true,
+			interpolating: true,
+			reused: true,
+			playing: true
+		});
+	});
+
+	test("alternates native animation direction at ping-pong iteration boundaries", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(10, { opacity: 1 });
+
+				playable.loop({ iterations: 2, mode: "pingPong" });
+				playable.seek(9.8);
+
+				const animation: Animation | undefined = element.getAnimations().at(0);
+
+				if (animation === undefined) {
+					throw new Error("Expected a native animation.");
+				}
+
+				const initiallyForward: boolean = animation.playbackRate === 1;
+
+				for (let attempt: number = 0; attempt < 60; attempt++) {
+					if (animation.playbackRate === -1) {
+						break;
+					}
+
+					await window.temporalCore.waitForFrames();
+				}
+
+				const previousPosition: number = Number(animation.currentTime);
+
+				await window.temporalCore.waitForFrames();
+
+				return {
+					initiallyForward,
+					reversed: animation.playbackRate === -1,
+					decreasing: Number(animation.currentTime) < previousPosition,
+					synchronized: Math.abs(Number(animation.currentTime) / 1000 - playable.currentTime) < 0.25,
+					reused: element.getAnimations().at(0) === animation,
+					playing: playable.state === window.temporalCore.playbackState.Playing
+				};
+			} finally {
+				playable.clear();
+				scheduler.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			initiallyForward: true,
+			reversed: true,
+			decreasing: true,
+			synchronized: true,
+			reused: true,
+			playing: true
 		});
 	});
 });

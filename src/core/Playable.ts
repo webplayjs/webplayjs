@@ -1564,7 +1564,7 @@ export class Playable {
 					registrationLimit,
 					backward,
 					getPreviousBoundary,
-					this.childTracks.size > EMPTY_SIZE
+					this.childTracks.size > EMPTY_SIZE || this.elementDurationTime > INITIAL_TIME
 				)) {
 					if (
 						!this.executeTimelineVisit(
@@ -1578,6 +1578,11 @@ export class Playable {
 						return false;
 					}
 				}
+			} else if (
+				this.elementDurationTime > INITIAL_TIME &&
+				targetPosition.iterationIndex !== this.traversedPosition.iterationIndex
+			) {
+				this.synchronizeElementAnimations(targetPosition, timestamp);
 			}
 
 			this.traversedPosition = targetPosition;
@@ -1947,9 +1952,7 @@ export class Playable {
 		const previousTimestamp: number | null = this.activeVisitTimestamp;
 
 		const entersIteration: boolean =
-			executeChildCommands &&
-			this.childTracks.size > EMPTY_SIZE &&
-			visit.position.iterationIndex !== this.traversedPosition.iterationIndex;
+			executeChildCommands && visit.position.iterationIndex !== this.traversedPosition.iterationIndex;
 
 		this.activeVisit = visit;
 		this.activeVisitTimestamp = timestamp;
@@ -1967,7 +1970,11 @@ export class Playable {
 				: undefined;
 
 		try {
-			if (entersIteration) {
+			if (entersIteration && this.elementDurationTime > INITIAL_TIME) {
+				this.synchronizeElementAnimations(visit.position, timestamp);
+			}
+
+			if (entersIteration && this.childTracks.size > EMPTY_SIZE) {
 				preservedChildren = this.reconstructIterationBoundary(visit.position, timestamp);
 
 				if (generation !== this.traversalGeneration) {
@@ -2183,7 +2190,8 @@ export class Playable {
 			return;
 		}
 
-		const visitIterationBoundary: boolean = this.childTracks.size > EMPTY_SIZE;
+		const visitIterationBoundary: boolean =
+			this.childTracks.size > EMPTY_SIZE || this.elementDurationTime > INITIAL_TIME;
 
 		let nextTime: number | null;
 
