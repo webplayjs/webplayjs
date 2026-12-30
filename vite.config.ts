@@ -1,7 +1,16 @@
 import { fileURLToPath, URL } from "node:url";
+import dts from "unplugin-dts/vite";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+	plugins: [
+		dts({
+			include: ["src/**/*.ts"],
+			entryRoot: "src",
+			outDirs: ["dist", { dir: "dist", moduleFormat: "cjs" }],
+			bundleTypes: true
+		})
+	],
 	resolve: {
 		alias: {
 			"@": fileURLToPath(new URL("./src", import.meta.url))
@@ -12,6 +21,11 @@ export default defineConfig({
 		outDir: "dist",
 		emptyOutDir: true,
 		sourcemap: true,
+		rolldownOptions: {
+			experimental: {
+				attachDebugInfo: "none"
+			}
+		},
 		lib: {
 			entry: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
 			name: "WebPlayJS",
