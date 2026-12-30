@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, type MockInstance, vi } from "vitest";
 
 import type { ElementAnimation } from "@/core/ElementAnimation";
 import { ElementRegistry } from "@/core/ElementRegistry";
 import { normalizeCSSProperties } from "@/utils/cssNormalization";
+
+import { createFakeAnimation, createFakeElement } from "../helpers/createFakeElement";
 
 const createQuerySelectorAll = (): Mock<(selector: string) => readonly EventTarget[]> => {
 	const querySelectorAll: Mock<(selector: string) => readonly EventTarget[]> = vi.fn();
@@ -290,6 +292,47 @@ describe("ElementRegistry", (): void => {
 
 			expect(animations[0]?.duration).toBe(0);
 			expect(animations[0]?.keyframes).toEqual([]);
+			expect(registry.animations).toEqual([]);
+		});
+	});
+
+	describe("release", (): void => {
+		it("releases native effects while preserving registered elements and declarations", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			const animations: readonly ElementAnimation[] = registry.register(element);
+
+			for (const animation of animations) {
+				animation.addKeyframe(2000, new Map([["opacity", "1"]]));
+				animation.prepare();
+			}
+
+			registry.release();
+
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(registry.size).toBe(1);
+			expect(registry.elements).toEqual([element]);
+			expect(registry.animations).toEqual(animations);
+
+			for (const animation of animations) {
+				expect(animation.duration).toBe(2000);
+				expect(animation.keyframes).toHaveLength(1);
+				expect(animation.prepare()).toBe(true);
+			}
+		});
+
+		it("releases an empty registry without modifying its state", (): void => {
+			const registry: ElementRegistry = new ElementRegistry();
+
+			registry.release();
+
+			expect(registry.size).toBe(0);
 			expect(registry.animations).toEqual([]);
 		});
 	});

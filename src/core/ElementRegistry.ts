@@ -89,6 +89,18 @@ export class ElementRegistry {
 	}
 
 	/**
+	 * Releases all native animation effects without removing registered elements
+	 * or visual declarations.
+	 *
+	 * The effects can be reconstructed during subsequent playback.
+	 */
+	public release(): void {
+		for (const animation of this.registeredAnimations.values()) {
+			animation.release();
+		}
+	}
+
+	/**
 	 * Clears all registered animations and removes their element references.
 	 *
 	 * Does not modify the elements or their styles.
