@@ -1259,4 +1259,161 @@ test.describe("AnimationSystem", (): void => {
 			schedulerStopped: true
 		});
 	});
+
+	test("reconstructs native child animations across hierarchical playback controls", async ({
+		page
+	}): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+
+			const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const child: Playable = new window.temporalCore.playableClass({ scheduler });
+			const element: HTMLDivElement = document.createElement("div");
+
+			element.style.opacity = "0.4";
+
+			document.body.append(element);
+
+			try {
+				child.element(element).at(0, { opacity: 0 }).at(60, { opacity: 1 });
+
+				parent.addChild(child);
+				parent.at(10).play(child);
+
+				parent.seek(30);
+
+				const reconstructed: boolean =
+					child.currentTime === 20 && Math.abs(Number(getComputedStyle(element).opacity) - 1 / 3) < 0.001;
+
+				parent.reverse();
+
+				await window.temporalCore.waitForFrames();
+
+				const animation: Animation | undefined = element.getAnimations().at(0);
+
+				const reversed: boolean = animation?.playbackRate === -1 && child.currentTime < 20;
+
+				parent.pause();
+
+				const pausedTime: number = child.currentTime;
+				const pausedOpacity: string = getComputedStyle(element).opacity;
+
+				await window.temporalCore.waitForFrames();
+
+				const preservedPause: boolean =
+					child.currentTime === pausedTime && getComputedStyle(element).opacity === pausedOpacity;
+
+				parent.seek(5);
+
+				const beforeStart: boolean =
+					child.state === window.temporalCore.playbackState.Stopped &&
+					Number(getComputedStyle(element).opacity) === 0;
+
+				parent.seek(40);
+
+				const reconstructedAgain: boolean =
+					child.currentTime === 30 && Number(getComputedStyle(element).opacity) === 0.5;
+
+				parent.restore();
+
+				return {
+					reconstructed,
+					reversed,
+					preservedPause,
+					beforeStart,
+					reconstructedAgain,
+					restored: Number(getComputedStyle(element).opacity) === 0.4,
+					released: element.getAnimations().length === 0,
+					hierarchyPreserved: child.parent === parent,
+					schedulerStopped: !scheduler.isRunning
+				};
+			} finally {
+				parent.clear();
+				scheduler.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			reconstructed: true,
+			reversed: true,
+			preservedPause: true,
+			beforeStart: true,
+			reconstructedAgain: true,
+			restored: true,
+			released: true,
+			hierarchyPreserved: true,
+			schedulerStopped: true
+		});
+	});
+
+	test("preserves independently playing native child effects after parent completion", async ({
+		page
+	}): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+
+			const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+			const child: Playable = new window.temporalCore.playableClass({ scheduler });
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			try {
+				child.element(element).at(0, { opacity: 0 }).at(60, { opacity: 1 });
+
+				parent.addChild(child);
+
+				parent.at(0).loop(child, { independent: true });
+				parent.at(10);
+
+				parent.play();
+
+				await window.temporalCore.waitForFrames();
+
+				const animation: Animation | undefined = element.getAnimations().at(0);
+
+				if (animation === undefined) {
+					throw new Error("Expected a native animation.");
+				}
+
+				parent.finish();
+
+				const previousTime: number = Number(animation.currentTime);
+
+				await window.temporalCore.waitForFrames();
+
+				const independentProgression: boolean =
+					parent.state === window.temporalCore.playbackState.Finished &&
+					child.state === window.temporalCore.playbackState.Playing &&
+					Number(animation.currentTime) > previousTime;
+
+				const reused: boolean = element.getAnimations().at(0) === animation;
+
+				parent.restore();
+
+				return {
+					independentProgression,
+					reused,
+					restored: child.state === window.temporalCore.playbackState.Stopped,
+					released: element.getAnimations().length === 0,
+					preservedDuration: child.duration === 60,
+					schedulerStopped: !scheduler.isRunning
+				};
+			} finally {
+				parent.clear();
+				scheduler.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			independentProgression: true,
+			reused: true,
+			restored: true,
+			released: true,
+			preservedDuration: true,
+			schedulerStopped: true
+		});
+	});
 });
