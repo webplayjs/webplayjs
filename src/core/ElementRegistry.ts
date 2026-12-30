@@ -1,4 +1,5 @@
 import { ElementAnimation } from "@/core/ElementAnimation";
+import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 
 const EMPTY_SIZE: number = 0;
 
@@ -61,21 +62,21 @@ export class ElementRegistry {
 			elements = [target];
 		}
 
-		const animations: ElementAnimation[] = [];
+		return elements.map((element): ElementAnimation => this.registerElement(element));
+	}
 
+	/**
+	 * Registers a visual declaration for the specified elements.
+	 *
+	 * Previously registered elements reuse their existing animations.
+	 *
+	 * @param elements - The elements associated with the declaration.
+	 * @param keyframe - The normalized visual declaration.
+	 */
+	public addKeyframe(elements: readonly Element[], keyframe: ElementKeyframe): void {
 		for (const element of elements) {
-			let animation: ElementAnimation | undefined = this.registeredAnimations.get(element);
-
-			if (animation === undefined) {
-				animation = new ElementAnimation(element);
-
-				this.registeredAnimations.set(element, animation);
-			}
-
-			animations.push(animation);
+			this.registerElement(element).addKeyframe(keyframe.time, keyframe.properties, keyframe.easing);
 		}
-
-		return animations;
 	}
 
 	/**
@@ -92,4 +93,16 @@ export class ElementRegistry {
 	}
 
 	private readonly registeredAnimations: Map<Element, ElementAnimation> = new Map();
+
+	private registerElement(element: Element): ElementAnimation {
+		let animation: ElementAnimation | undefined = this.registeredAnimations.get(element);
+
+		if (animation === undefined) {
+			animation = new ElementAnimation(element);
+
+			this.registeredAnimations.set(element, animation);
+		}
+
+		return animation;
+	}
 }

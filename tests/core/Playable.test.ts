@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, type MockInstance, vi } from "vitest";
 
+import type { ElementSelection } from "@/core/ElementSelection";
 import { Playable } from "@/core/Playable";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
@@ -5543,6 +5544,302 @@ describe("Playable", (): void => {
 			parent.removeChild(child);
 
 			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
+		});
+	});
+
+	describe("element", (): void => {
+		const createElement = (): Element => new EventTarget() as unknown as Element;
+
+		beforeEach((): void => {
+			vi.stubGlobal("Element", EventTarget);
+		});
+
+		afterEach((): void => {
+			vi.unstubAllGlobals();
+		});
+
+		it("registers visual keyframes and derives their duration", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createElement());
+
+			selection.at(0, { opacity: 0 }).at(2, { opacity: 1 }).at(5, { opacity: 0 });
+
+			expect(playable.duration).toBe(5);
+			expect(playable.playbackDuration).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("does not extend the duration when selecting an element without declarations", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement());
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("supports multiple selections of the same element", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createElement();
+
+			const first: ElementSelection = playable.element(element);
+			const second: ElementSelection = playable.element(element);
+
+			first.at(5, { opacity: 0 });
+			second.at(2, { left: 100 });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("includes the greatest temporal position across multiple elements", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(5, { opacity: 0 });
+			playable.element(createElement()).at(10, { opacity: 1 });
+			playable.element(createElement()).at(3, { left: 100 });
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("resolves selectors only when the selection is created", (): void => {
+			const playable: Playable = new Playable();
+
+			const querySelectorAll: Mock<() => Element[]> = vi.fn((): Element[] => [createElement(), createElement()]);
+
+			vi.stubGlobal("document", {
+				querySelectorAll
+			});
+
+			const selection: ElementSelection = playable.element(".box");
+
+			selection.at(1, { opacity: 0 }).at(2, { opacity: 1 }).at(3, { opacity: 0 });
+
+			expect(querySelectorAll).toHaveBeenCalledTimes(1);
+			expect(querySelectorAll).toHaveBeenCalledWith(".box");
+			expect(playable.duration).toBe(3);
+		});
+
+		it("does not extend the duration for unmatched selectors", (): void => {
+			const playable: Playable = new Playable();
+
+			vi.stubGlobal("document", {
+				querySelectorAll: (): Element[] => []
+			});
+
+			const warning: MockInstance<typeof console.warn> = vi
+				.spyOn(console, "warn")
+				.mockImplementation((): void => {});
+
+			try {
+				playable.element(".missing").at(10, { opacity: 1 });
+
+				expect(playable.duration).toBe(0);
+				expect(warning).toHaveBeenCalledTimes(1);
+			} finally {
+				warning.mockRestore();
+			}
+		});
+
+		it("does not extend the duration for empty declarations", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(10, {});
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves a greater existing timeline duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+			playable.element(createElement()).at(5, { opacity: 0 });
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("preserves a greater visual duration when registering timeline actions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(10, { opacity: 0 });
+			playable.at(5, (): void => {});
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("notifies duration changes only when the calculated duration changes", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createElement());
+			const durations: number[] = [];
+
+			playable.on("durationChange", (duration): void => {
+				durations.push(duration);
+			});
+
+			selection.at(5, { opacity: 0 }).at(2, { opacity: 1 }).at(5, { left: 200 }).at(10, { opacity: 0 });
+
+			expect(durations).toEqual([5, 10]);
+		});
+
+		it("propagates visual duration changes through scheduled child playback", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			child.element(createElement()).at(5, { opacity: 0 });
+
+			expect(child.duration).toBe(5);
+			expect(parent.duration).toBe(7);
+		});
+
+		it("preserves parent visual duration during child duration updates", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createElement()).at(10, { opacity: 0 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			const selection: ElementSelection = child.element(createElement());
+
+			selection.at(12, { opacity: 1 });
+
+			expect(parent.duration).toBe(14);
+
+			child.clearAt(12);
+
+			expect(parent.duration).toBe(10);
+		});
+
+		it("preserves visual duration when removing a scheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createElement()).at(5, { opacity: 0 });
+			child.element(createElement()).at(10, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			expect(parent.duration).toBe(12);
+
+			parent.removeChild(child);
+
+			expect(parent.duration).toBe(5);
+		});
+
+		it("removes visual declarations at the specified temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			const selection: ElementSelection = playable.element(createElement());
+
+			selection.at(2, { opacity: 0 }).at(8, { opacity: 1 });
+
+			playable.element(createElement()).at(4, { left: 100 });
+
+			playable.clearAt(8);
+
+			expect(playable.duration).toBe(4);
+
+			playable.clearAt(4);
+
+			expect(playable.duration).toBe(2);
+
+			playable.clearAt(2);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves the visual duration when clearing an earlier position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(2, { opacity: 0 }).at(5, { opacity: 1 });
+
+			playable.clearAt(2);
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("preserves visual keyframes when clearing only markers", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(5, { opacity: 0 });
+			playable.at(5);
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+
+			playable.clearAt(5);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("clears visual declarations together with timeline actions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(5, { opacity: 0 });
+			playable.at(5, (): void => {});
+
+			playable.clearAtMillis(5000);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("clears visual declarations without retaining their duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(10, { opacity: 0 });
+
+			playable.clear();
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("preserves parent visual duration when clearing a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createElement()).at(5, { opacity: 0 });
+			child.element(createElement()).at(10, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			expect(parent.duration).toBe(12);
+
+			child.clear();
+
+			expect(child.duration).toBe(0);
+			expect(parent.duration).toBe(5);
+		});
+
+		it("allows new visual declarations after clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createElement()).at(10, { opacity: 0 });
+
+			playable.clear();
+
+			playable.element(createElement()).at(2, { opacity: 1 });
+
+			expect(playable.duration).toBe(2);
+		});
+
+		it("allows existing element selections to be reused after clearing", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createElement());
+
+			selection.at(10, { opacity: 0 });
+
+			playable.clear();
+
+			selection.at(3, { opacity: 1 });
+
+			expect(playable.duration).toBe(3);
 		});
 	});
 });
