@@ -6475,5 +6475,158 @@ describe("Playable", (): void => {
 
 			playable.stop();
 		});
+
+		it("restores native effects without removing visual declarations", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.restore();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(2);
+			expect(scheduler.size).toBe(0);
+			expect(cancel).toHaveBeenCalledTimes(1);
+
+			playable.play();
+
+			expect(animate).toHaveBeenCalledTimes(2);
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.duration).toBe(2);
+
+			playable.stop();
+		});
+
+		it("reconstructs the initial visual state when stopping after restoration", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			playable.element(element).at(0, { opacity: 0 });
+
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.restore();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.stop();
+
+			expect(animate).toHaveBeenCalledTimes(2);
+			expect(nativeAnimation.currentTime).toBe(0);
+		});
+
+		it("preserves timeline triggers and event subscriptions without executing initial triggers during restoration", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(2);
+
+			let initialTriggers: number = 0;
+			let scheduledTriggers: number = 0;
+			let stopEvents: number = 0;
+
+			playable.at(0, (): void => {
+				initialTriggers++;
+			});
+
+			playable.at(1, (): void => {
+				scheduledTriggers++;
+			});
+
+			playable.on("stop", (): void => {
+				stopEvents++;
+			});
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.restore();
+
+			expect(initialTriggers).toBe(1);
+			expect(scheduledTriggers).toBe(1);
+			expect(stopEvents).toBe(1);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(initialTriggers).toBe(1);
+			expect(scheduledTriggers).toBe(2);
+
+			playable.restore();
+
+			expect(stopEvents).toBe(2);
+		});
+
+		it("restores independent descendants without removing hierarchy relationships", (): void => {
+			const { playable: parent, environment, scheduler }: PlayableTestContext = createContext(10);
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			child.element(element).at(2, { opacity: 1 });
+
+			parent.addChild(child);
+
+			parent.play();
+			child.loop({ independent: true });
+
+			advance(environment, 1000);
+
+			parent.restore();
+
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+			expect(child.duration).toBe(2);
+			expect(child.parent).toBe(parent);
+			expect(parent.children).toEqual([child]);
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("restores native effects only once when restoration is repeated", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			playable.element(element).at(0, { opacity: 0 });
+
+			playable.restore();
+			playable.restore();
+
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
 	});
 });

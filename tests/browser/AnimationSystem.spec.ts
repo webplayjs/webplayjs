@@ -1103,4 +1103,74 @@ test.describe("AnimationSystem", (): void => {
 			playing: true
 		});
 	});
+
+	test("restores underlying visual styles without removing the playback script", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate((): Record<string, boolean> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const element: HTMLDivElement = document.createElement("div");
+
+			element.style.opacity = "0.4";
+
+			document.body.append(element);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(60, { opacity: 1 });
+
+				const initialized: boolean = Number(getComputedStyle(element).opacity) === 0;
+
+				playable.seek(30);
+
+				const interpolated: boolean = Number(getComputedStyle(element).opacity) === 0.5;
+
+				playable.restore();
+
+				const restored: boolean = Number(getComputedStyle(element).opacity) === 0.4;
+				const released: boolean = element.getAnimations().length === 0;
+				const preservedDuration: boolean = playable.duration === 60;
+
+				const stopped: boolean =
+					playable.state === window.temporalCore.playbackState.Stopped &&
+					playable.currentTime === 0 &&
+					!scheduler.isRunning;
+
+				playable.play();
+				playable.pause();
+
+				const reusable: boolean =
+					element.getAnimations().length > 0 && Number(getComputedStyle(element).opacity) < 0.1;
+
+				playable.stop();
+
+				return {
+					initialized,
+					interpolated,
+					restored,
+					released,
+					preservedDuration,
+					stopped,
+					reusable,
+					stoppedVisualState: Number(getComputedStyle(element).opacity) === 0,
+					preservedInlineStyle: element.style.opacity === "0.4"
+				};
+			} finally {
+				playable.clear();
+				scheduler.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			initialized: true,
+			interpolated: true,
+			restored: true,
+			released: true,
+			preservedDuration: true,
+			stopped: true,
+			reusable: true,
+			stoppedVisualState: true,
+			preservedInlineStyle: true
+		});
+	});
 });

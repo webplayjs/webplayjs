@@ -204,6 +204,19 @@ export class Playable {
 	}
 
 	/**
+	 * Stops playback and restores the underlying visual state of registered elements.
+	 *
+	 * All descendants are restored, including independently playing descendants.
+	 * Native animation effects are released without removing visual declarations,
+	 * timeline actions, child relationships or event subscriptions.
+	 *
+	 * Initial timeline triggers are not executed during restoration.
+	 */
+	public restore(): void {
+		this.stopAt(true, this.operationTimestamp, true);
+	}
+
+	/**
 	 * Completes playback immediately at its terminal timeline position.
 	 *
 	 * Infinite playback completes at the end of its current iteration.
@@ -1182,20 +1195,26 @@ export class Playable {
 		this.update(undefined, sourceTimestamp);
 	}
 
-	private stopAt(all: boolean, timestamp?: number): void {
+	private stopAt(all: boolean, timestamp?: number, restore: boolean = false): void {
 		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
 
 		const context: StopPlaybackContext = {
 			transitions: [],
 			notifications: [],
-			reconstructed: false
+			reconstructed: false,
+			restore
 		};
 
 		this.stopPlayback(context, all, sourceTimestamp);
 
-		const executions: (() => void)[] = context.transitions.map((transition): (() => void) =>
-			transition.playable.createPointExecution(transition.playable.traversedPosition, transition.timestamp)
-		);
+		const executions: (() => void)[] = restore
+			? []
+			: context.transitions.map((transition): (() => void) =>
+					transition.playable.createPointExecution(
+						transition.playable.traversedPosition,
+						transition.timestamp
+					)
+				);
 
 		const reconciliations: PlaybackTransition[] = [];
 
@@ -1815,6 +1834,12 @@ export class Playable {
 			});
 
 			context.notifications.push(this.createPlaybackNotification("stop"));
+		} else if (!context.restore) {
+			this.synchronizeCurrentElementAnimations(timestamp);
+		}
+
+		if (context.restore) {
+			this.elementRegistry?.release();
 		}
 
 		this.stopChildrenAt(INITIAL_TIME, context, all, timestamp);
