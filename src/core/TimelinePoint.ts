@@ -1,9 +1,11 @@
 import type { Playable } from "@/core/Playable";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
+import type { CSSProperties } from "@/types/CSSProperties";
 import type { LoopMode } from "@/types/LoopMode";
 import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
@@ -74,6 +76,32 @@ export class TimelinePoint {
 	 */
 	public atMillis(time: number, callback?: TimelineCallback): TimelinePoint {
 		return this.playable.atMillis(time, callback);
+	}
+
+	/**
+	 * Registers visual declarations for a DOM element or CSS selector
+	 * at this temporal position.
+	 *
+	 * @param target - A DOM element or CSS selector.
+	 * @param properties - The CSS declarations to reach at this position.
+	 * @param options - The interpolation options for the visual declaration.
+	 * @returns This temporal reference.
+	 * @throws {TypeError} If the target or CSS declarations are invalid.
+	 * @throws {RangeError} If a numeric CSS value is invalid.
+	 * @throws {DOMException} If the selector syntax is invalid.
+	 */
+	public element(
+		target: Element | string,
+		properties: CSSProperties,
+		options: ElementAnimationOptions = {}
+	): TimelinePoint {
+		this.registerAction({
+			target,
+			properties,
+			options
+		});
+
+		return this;
 	}
 
 	/**

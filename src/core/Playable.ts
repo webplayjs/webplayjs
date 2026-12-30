@@ -29,6 +29,7 @@ import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { StopPlaybackContext } from "@/interfaces/StopPlaybackContext";
 import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
+import type { TimelineElementDeclaration } from "@/interfaces/TimelineElementDeclaration";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineRegistrationPosition } from "@/interfaces/TimelineRegistrationPosition";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
@@ -261,15 +262,12 @@ export class Playable {
 	 * @throws {Error} If selector resolution requires an unavailable document.
 	 */
 	public element(target: Element | string, options: ElementAnimationOptions = {}): ElementSelection {
-		const elements: readonly Element[] = this.animationRegistry
-			.register(target)
-			.map((animation): Element => animation.element);
+		const elements: readonly Element[] = this.selectElements(target);
 
 		return new ElementSelection((keyframe: ElementKeyframe): void => {
 			this.registerElementKeyframe(elements, keyframe);
 		}, options);
 	}
-
 	/**
 	 * Registers a temporal position within the playable.
 	 *
@@ -305,19 +303,36 @@ export class Playable {
 					})
 				: null;
 
-		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
-			const id: number = this.registerTimelineAction(milliseconds, action, markerId);
+		const point: TimelinePoint = new TimelinePoint(
+			this,
+			(action: TimelineAction | TimelineElementDeclaration): void => {
+				if ("target" in action) {
+					const elements: readonly Element[] = this.selectElements(action.target);
 
-			markerId = null;
+					const selection: ElementSelection = new ElementSelection((keyframe: ElementKeyframe): void => {
+						if (this.registerElementKeyframe(elements, keyframe, markerId)) {
+							markerId = null;
+						}
+					}, action.options);
 
-			if (
-				milliseconds === INITIAL_TIME &&
-				this.playbackState === PlaybackState.Stopped &&
-				!this.actionExecutor.isExecuting
-			) {
-				this.actionExecutor.execute(id, this);
+					selection.atMillis(milliseconds, action.properties);
+
+					return;
+				}
+
+				const id: number = this.registerTimelineAction(milliseconds, action, markerId);
+
+				markerId = null;
+
+				if (
+					milliseconds === INITIAL_TIME &&
+					this.playbackState === PlaybackState.Stopped &&
+					!this.actionExecutor.isExecuting
+				) {
+					this.actionExecutor.execute(id, this);
+				}
 			}
-		});
+		);
 
 		if (callback !== undefined) {
 			point.call(callback);
@@ -1269,9 +1284,17 @@ export class Playable {
 		return this.createPlaybackNotification("durationChange", this.duration, this.playbackDuration);
 	}
 
-	private registerElementKeyframe(elements: readonly Element[], keyframe: ElementKeyframe): void {
+	private selectElements(target: Element | string): readonly Element[] {
+		return this.animationRegistry.register(target).map((animation): Element => animation.element);
+	}
+
+	private registerElementKeyframe(
+		elements: readonly Element[],
+		keyframe: ElementKeyframe,
+		markerId: number | null = null
+	): boolean {
 		if (elements.length === EMPTY_SIZE) {
-			return;
+			return false;
 		}
 
 		const duration: number = Math.max(this.elementDurationTime, keyframe.time);
@@ -1284,7 +1307,13 @@ export class Playable {
 		this.animationRegistry.addKeyframe(elements, keyframe);
 		this.elementDurationTime = duration;
 
+		if (markerId !== null) {
+			this.timeline.remove(markerId);
+		}
+
 		Playable.applyDurationUpdates(updates);
+
+		return true;
 	}
 
 	private registerTimelineAction(time: number, action: TimelineAction, markerId: number | null = null): number {
