@@ -1,5 +1,7 @@
 import { ChildPlaybackTrack } from "@/core/ChildPlaybackTrack";
 import { Clock } from "@/core/Clock";
+import { ElementRegistry } from "@/core/ElementRegistry";
+import { ElementSelection } from "@/core/ElementSelection";
 import { EventEmitter } from "@/core/EventEmitter";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
@@ -14,6 +16,8 @@ import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResoluti
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
+import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
+import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableDurationUpdate } from "@/interfaces/PlayableDurationUpdate";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
@@ -244,6 +248,29 @@ export class Playable {
 	}
 
 	/**
+	 * Creates a visual animation reference for a DOM element or CSS selector.
+	 *
+	 * Selectors are resolved when the selection is created. Subsequent
+	 * declarations operate on the resolved elements.
+	 *
+	 * @param target - A DOM element or CSS selector.
+	 * @param options - The default interpolation options for the selection.
+	 * @returns A reference for registering visual keyframes.
+	 * @throws {TypeError} If the target is neither an element nor a selector.
+	 * @throws {DOMException} If the selector syntax is invalid.
+	 * @throws {Error} If selector resolution requires an unavailable document.
+	 */
+	public element(target: Element | string, options: ElementAnimationOptions = {}): ElementSelection {
+		const elements: readonly Element[] = this.animationRegistry
+			.register(target)
+			.map((animation): Element => animation.element);
+
+		return new ElementSelection((keyframe: ElementKeyframe): void => {
+			this.registerElementKeyframe(elements, keyframe);
+		}, options);
+	}
+
+	/**
 	 * Registers a temporal position within the playable.
 	 *
 	 * Numeric values are expressed in seconds.
@@ -347,13 +374,26 @@ export class Playable {
 			);
 		}
 
+		const elementDuration: number = markersOnly
+			? this.elementDurationTime
+			: this.getElementDurationExcluding(milliseconds);
+
 		const updates: PlayableDurationUpdate[] = Playable.prepareDurationUpdates(
 			this,
 			this.timeline.getDurationExcluding(identifiers),
-			tracks
+			tracks,
+			elementDuration
 		);
 
 		this.timeline.clearAt(milliseconds, markersOnly);
+
+		if (!markersOnly && this.elementRegistry !== null) {
+			for (const animation of this.elementRegistry.animations) {
+				animation.clearAt(milliseconds);
+			}
+
+			this.elementDurationTime = elementDuration;
+		}
 
 		Playable.applyDurationUpdates(updates, this);
 	}
@@ -530,6 +570,7 @@ export class Playable {
 	private notifiedDurationTime: number = INITIAL_TIME;
 	private notifiedPlaybackDurationTime: number = INITIAL_TIME;
 	private childTrackEndTime: number = INITIAL_TIME;
+	private elementDurationTime: number = INITIAL_TIME;
 
 	private traversedPosition: PlaybackPosition = {
 		position: INITIAL_TIME,
@@ -545,6 +586,7 @@ export class Playable {
 	private activeVisitTimestamp: number | null = null;
 	private pendingInitialChildCommandsOnly: boolean = false;
 	private initialStatePrepared: boolean = false;
+	private elementRegistry: ElementRegistry | null = null;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 
@@ -554,6 +596,14 @@ export class Playable {
 	private notificationGeneration: symbol = Symbol();
 	private reverseBoundaries: readonly (readonly [number, readonly Playable[]])[] | null = null;
 	private pendingReverseBoundary: boolean = false;
+
+	private get animationRegistry(): ElementRegistry {
+		if (this.elementRegistry === null) {
+			this.elementRegistry = new ElementRegistry();
+		}
+
+		return this.elementRegistry;
+	}
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
@@ -1219,6 +1269,24 @@ export class Playable {
 		return this.createPlaybackNotification("durationChange", this.duration, this.playbackDuration);
 	}
 
+	private registerElementKeyframe(elements: readonly Element[], keyframe: ElementKeyframe): void {
+		if (elements.length === EMPTY_SIZE) {
+			return;
+		}
+
+		const duration: number = Math.max(this.elementDurationTime, keyframe.time);
+
+		const updates: PlayableDurationUpdate[] =
+			duration === this.elementDurationTime
+				? []
+				: Playable.prepareDurationUpdates(this, this.timeline.duration, new Map(), duration);
+
+		this.animationRegistry.addKeyframe(elements, keyframe);
+		this.elementDurationTime = duration;
+
+		Playable.applyDurationUpdates(updates);
+	}
+
 	private registerTimelineAction(time: number, action: TimelineAction, markerId: number | null = null): number {
 		if (action.type === TimelineActionType.Child && !this.childPlayables.has(action.child)) {
 			throw new Error("Target playable must be a direct child.");
@@ -1652,6 +1720,9 @@ export class Playable {
 		this.notificationGeneration = Symbol();
 		this.events.clear();
 		this.timeline.clear();
+		this.elementRegistry?.clear();
+		this.elementRegistry = null;
+		this.elementDurationTime = INITIAL_TIME;
 		this.childTracks.clear();
 		this.reverseBoundaries = null;
 		this.childTrackEndTime = INITIAL_TIME;
@@ -1816,6 +1887,30 @@ export class Playable {
 		};
 	}
 
+	private getElementDurationExcluding(time: number): number {
+		if (this.elementRegistry === null || time !== this.elementDurationTime) {
+			return this.elementDurationTime;
+		}
+
+		let duration: number = INITIAL_TIME;
+
+		for (const animation of this.elementRegistry.animations) {
+			if (animation.duration !== time) {
+				duration = Math.max(duration, animation.duration);
+
+				continue;
+			}
+
+			for (const keyframe of animation.keyframes) {
+				if (keyframe.time !== time) {
+					duration = Math.max(duration, keyframe.time);
+				}
+			}
+		}
+
+		return duration;
+	}
+
 	private getProjectedChildTrackEndTime(changes: ReadonlyMap<Playable, ChildPlaybackTrack | null>): number {
 		let maximumTime: number = this.childTrackEndTime;
 
@@ -1846,13 +1941,14 @@ export class Playable {
 	private static prepareDurationUpdates(
 		initialPlayable: Playable,
 		timelineDuration: number,
-		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>
+		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>,
+		elementDuration: number = initialPlayable.elementDurationTime
 	): PlayableDurationUpdate[] {
 		const updates: PlayableDurationUpdate[] = [];
 
 		let playable: Playable = initialPlayable;
 
-		let localDuration: number = timelineDuration;
+		let localDuration: number = Math.max(timelineDuration, elementDuration);
 		let trackChanges: ReadonlyMap<Playable, ChildPlaybackTrack | null> = tracks;
 
 		while (true) {
@@ -1885,7 +1981,7 @@ export class Playable {
 			);
 
 			trackChanges = new Map([[playable, track]]);
-			localDuration = parent.timeline.duration;
+			localDuration = Math.max(parent.timeline.duration, parent.elementDurationTime);
 			playable = parent;
 		}
 
