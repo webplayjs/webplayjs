@@ -103,11 +103,14 @@ export class ElementRegistry {
 	/**
 	 * Clears all registered animations and removes their element references.
 	 *
-	 * Does not modify the elements or their styles.
+	 * When a temporal position is provided, existing native animation effects
+	 * are committed to their elements before being released.
+	 *
+	 * @param position - The optional visual position to preserve in milliseconds.
 	 */
-	public clear(): void {
+	public clear(position?: number): void {
 		for (const animation of this.registeredAnimations.values()) {
-			animation.clear();
+			animation.clear(position);
 		}
 
 		this.registeredAnimations.clear();

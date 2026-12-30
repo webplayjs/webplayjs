@@ -6628,5 +6628,130 @@ describe("Playable", (): void => {
 			expect(cancel).toHaveBeenCalledTimes(1);
 			expect(playable.state).toBe(PlaybackState.Stopped);
 		});
+
+		it("preserves the current visual position when clearing an active playable", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(animation, "cancel");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+
+			advance(environment, 1250);
+
+			playable.clear();
+
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(animation.currentTime).toBe(1250);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("does not prepare unused native animations during cleanup", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+
+			const animate: MockInstance<Element["animate"]> = vi.spyOn(element, "animate");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.clear();
+
+			expect(animate).not.toHaveBeenCalled();
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves the logical timeline position when clearing from a delayed trigger", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			playable.element(element).at(4, { opacity: 1 });
+
+			playable.at(1, (): void => {
+				playable.clear();
+			});
+
+			playable.play();
+
+			advance(environment, 2000);
+
+			expect(animation.currentTime).toBe(1000);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.duration).toBe(0);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("does not reconstruct released native effects when clearing a restored playable", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+			playable.restore();
+			playable.clear();
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(commit).not.toHaveBeenCalled();
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves child visual state using its own scheduler during cascading cleanup", (): void => {
+			const parentContext: PlayableTestContext = createContext(10);
+			const childContext: PlayableTestContext = createContext(0);
+
+			const parent: Playable = parentContext.playable;
+			const child: Playable = childContext.playable;
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			child.element(element).at(4, { opacity: 1 });
+
+			parent.addChild(child);
+
+			parent.play();
+			child.play({ independent: true });
+
+			advance(parentContext.environment, 500);
+			advance(childContext.environment, 1500);
+
+			parent.clear();
+
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(animation.currentTime).toBe(1500);
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(parentContext.scheduler.size).toBe(0);
+			expect(childContext.scheduler.size).toBe(0);
+		});
 	});
 });

@@ -223,9 +223,33 @@ export class ElementAnimation {
 	}
 
 	/**
-	 * Removes all visual animation declarations and releases their native effects.
+	 * Removes all visual declarations and releases their native animation effects.
+	 *
+	 * When a temporal position is provided, existing native effects are committed
+	 * to the element before being released.
+	 * Unprepared effects are not constructed during cleanup.
+	 *
+	 * @param position - The optional visual position to preserve in milliseconds.
+	 * @throws {RangeError} If the temporal position is invalid.
 	 */
-	public clear(): void {
+	public clear(position?: number): void {
+		if (position !== undefined) {
+			this.validateTime(position);
+
+			for (const animation of this.nativeAnimations) {
+				animation.pause();
+				animation.currentTime = position;
+			}
+
+			for (const animation of this.nativeAnimations) {
+				try {
+					animation.commitStyles();
+				} catch (error) {
+					console.warn("Unable to preserve native animation styles.", error);
+				}
+			}
+		}
+
 		this.keyframesByTime.clear();
 		this.durationTime = INITIAL_TIME;
 
