@@ -421,7 +421,7 @@ export class Playable {
 			animations.length === EMPTY_SIZE
 				? undefined
 				: (): void => {
-						this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime), animations);
+						this.synchronizeCurrentElementAnimations(undefined, animations);
 					}
 		);
 	}
@@ -800,6 +800,10 @@ export class Playable {
 
 		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, playbackTimestamp);
 
+		if (wasPlaying) {
+			this.synchronizeCurrentElementAnimations(playbackTimestamp);
+		}
+
 		Playable.emitPlaybackTransitions(transitions, reconstructionNotifications);
 
 		this.notifyDurationChange();
@@ -853,7 +857,7 @@ export class Playable {
 			this.playbackIntent = PlaybackState.Finished;
 			this.playbackState = PlaybackState.Finished;
 
-			this.positionElementAnimations(finalPosition.position);
+			this.synchronizeElementAnimations(finalPosition, sourceTimestamp);
 
 			notifications.push(this.createPlaybackNotification("finish"));
 		}
@@ -1087,7 +1091,7 @@ export class Playable {
 			}
 		}
 
-		this.positionElementAnimations(state.position.position);
+		this.synchronizeElementAnimations(state.position, timestamp);
 
 		if (
 			stopContext !== undefined &&
@@ -1313,16 +1317,43 @@ export class Playable {
 		return this.animationRegistry.register(target).map((animation): Element => animation.element);
 	}
 
-	private positionElementAnimations(position: number, animations?: readonly ElementAnimation[]): void {
+	private synchronizeElementAnimations(
+		position: PlaybackPosition,
+		timestamp: number,
+		animations?: readonly ElementAnimation[]
+	): void {
 		const targets: readonly ElementAnimation[] | undefined = animations ?? this.elementRegistry?.animations;
 
 		if (targets === undefined) {
 			return;
 		}
 
-		for (const animation of targets) {
-			animation.pauseAt(position);
+		const milliseconds: number = Math.min(position.position, this.durationTime);
+
+		if (this.playbackState !== PlaybackState.Playing) {
+			for (const animation of targets) {
+				animation.pauseAt(milliseconds);
+			}
+
+			return;
 		}
+
+		const reversed: boolean = position.isReversed !== this.clock.isBackward;
+		const nativeTimestamp: number = performance.now() + (timestamp - this.scheduler.currentTime);
+
+		for (const animation of targets) {
+			animation.playAt(milliseconds, nativeTimestamp, reversed);
+		}
+	}
+
+	private synchronizeCurrentElementAnimations(timestamp?: number, animations?: readonly ElementAnimation[]): void {
+		if (this.elementRegistry === null) {
+			return;
+		}
+
+		const sourceTimestamp: number = timestamp ?? this.operationTimestamp ?? this.scheduler.currentTime;
+
+		this.synchronizeElementAnimations(this.getPlaybackPositionAt(sourceTimestamp), sourceTimestamp, animations);
 	}
 
 	private registerElementKeyframe(
@@ -1357,7 +1388,7 @@ export class Playable {
 			undefined,
 			updateVisualState
 				? (): void => {
-						this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime), animations);
+						this.synchronizeCurrentElementAnimations(undefined, animations);
 					}
 				: undefined
 		);
@@ -1599,14 +1630,12 @@ export class Playable {
 
 		this.playbackState = PlaybackState.Paused;
 
-		if (this.elementRegistry !== null) {
-			this.positionElementAnimations(Math.min(this.positionMillis, this.durationTime));
-		}
+		this.synchronizeCurrentElementAnimations(timestamp);
 
 		return true;
 	}
 
-	private seekPlayback(time: number, timestamp?: number): PlaybackPosition {
+	private seekPlayback(time: number, timestamp: number): PlaybackPosition {
 		const position: PlaybackPosition = resolveSeekPosition(
 			time,
 			this.durationTime,
@@ -1629,7 +1658,7 @@ export class Playable {
 			this.initialStatePrepared = isInitial;
 		}
 
-		this.positionElementAnimations(position.position);
+		this.synchronizeElementAnimations(position, timestamp);
 
 		return position;
 	}
@@ -1654,17 +1683,27 @@ export class Playable {
 				this.pauseAllRequested = false;
 
 				if (this.playbackState !== PlaybackState.Playing) {
+					let playbackTimestamp: number | undefined = timestamp;
+
 					if (this.elementRegistry !== null) {
-						this.positionElementAnimations(this.getPlaybackPositionAt(timestamp).position);
+						const position: PlaybackPosition = this.getPlaybackPositionAt(timestamp);
+
+						for (const animation of this.elementRegistry.animations) {
+							animation.prepare(position.position);
+						}
+
+						playbackTimestamp ??= this.scheduler.currentTime;
 					}
 
-					this.clock.start(timestamp);
+					this.clock.start(playbackTimestamp);
 					this.playbackState = PlaybackState.Playing;
+
+					this.synchronizeCurrentElementAnimations(playbackTimestamp);
 
 					transitions.push({
 						playable: this,
 						event: "play",
-						timestamp
+						timestamp: playbackTimestamp
 					});
 				}
 			} else if (this.pausePlayback(timestamp)) {
@@ -1674,6 +1713,8 @@ export class Playable {
 				});
 			} else {
 				this.playbackState = PlaybackState.Paused;
+
+				this.synchronizeCurrentElementAnimations(timestamp);
 			}
 		}
 
@@ -1743,6 +1784,7 @@ export class Playable {
 
 		this.positionSnapshot = position;
 		this.resetTraversal(position);
+		this.synchronizeElementAnimations(position, timestamp);
 
 		this.refreshDeadline();
 	}

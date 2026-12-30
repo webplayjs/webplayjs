@@ -862,4 +862,128 @@ test.describe("AnimationSystem", (): void => {
 
 		expect(result).toEqual([1, 0, 1, 0, 0]);
 	});
+
+	test("synchronizes continuous native playback with playable controls", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			const playable: Playable = new window.temporalCore.playableClass();
+
+			const sample = (): number => Number.parseFloat(getComputedStyle(element).opacity);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(60, { opacity: 1 });
+
+				playable.play();
+
+				await window.temporalCore.waitForFrames();
+
+				const progressed: boolean = sample() > 0;
+
+				playable.pause();
+
+				const pausedValue: number = sample();
+
+				await window.temporalCore.waitForFrames();
+
+				const preserved: boolean = sample() === pausedValue;
+
+				playable.seek(30);
+
+				const positioned: boolean = sample() === 0.5;
+
+				playable.play();
+
+				await window.temporalCore.waitForFrames();
+
+				const resumed: boolean = sample() > 0.5;
+
+				playable.seek(15);
+
+				await window.temporalCore.waitForFrames();
+
+				const soughtValue: number = sample();
+
+				const soughtWhilePlaying: boolean = soughtValue > 0.25 && soughtValue < 0.3;
+
+				playable.reverse();
+
+				await window.temporalCore.waitForFrames();
+
+				const reversed: boolean = sample() < soughtValue;
+
+				playable.stop();
+
+				const stopped: boolean = sample() === 0;
+
+				return {
+					progressed,
+					preserved,
+					positioned,
+					resumed,
+					soughtWhilePlaying,
+					reversed,
+					stopped
+				};
+			} finally {
+				playable.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			progressed: true,
+			preserved: true,
+			positioned: true,
+			resumed: true,
+			soughtWhilePlaying: true,
+			reversed: true,
+			stopped: true
+		});
+	});
+
+	test("starts reverse playback from the final visual position", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const element: HTMLDivElement = document.createElement("div");
+
+			document.body.append(element);
+
+			const playable: Playable = new window.temporalCore.playableClass();
+
+			const sample = (): number => Number.parseFloat(getComputedStyle(element).opacity);
+
+			try {
+				playable.element(element).at(0, { opacity: 0 }).at(60, { opacity: 1 });
+
+				playable.reverse();
+
+				await window.temporalCore.waitForFrames();
+
+				const initial: number = sample();
+
+				await window.temporalCore.waitForFrames();
+
+				const backward: number = sample();
+
+				playable.finish();
+
+				return {
+					startedFromEnd: initial > 0.9,
+					progressedBackward: backward < initial,
+					finishedAtStart: sample() === 0
+				};
+			} finally {
+				playable.clear();
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			startedFromEnd: true,
+			progressedBackward: true,
+			finishedAtStart: true
+		});
+	});
 });
