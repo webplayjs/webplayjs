@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 import { Playable } from "@/core/Playable";
 import { Timeline } from "@/core/Timeline";
@@ -155,6 +155,226 @@ describe("TimelinePoint", (): void => {
 			playable.at(5).atMillis(1500, callbackA);
 
 			expect(getTimeline(playable).getEntriesAt(1500)).toMatchObject([{ action: { callback: callbackA } }]);
+		});
+	});
+
+	describe("element", (): void => {
+		const createElement = (): Element => new EventTarget() as unknown as Element;
+
+		beforeEach((): void => {
+			vi.stubGlobal("Element", EventTarget);
+		});
+
+		afterEach((): void => {
+			vi.unstubAllGlobals();
+		});
+
+		it("registers a visual declaration at the bound temporal position", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			const result: TimelinePoint = point.element(createElement(), {
+				opacity: 0
+			});
+
+			expect(result).toBe(point);
+			expect(playable.duration).toBe(5);
+		});
+
+		it("supports multiple visual declarations at the same position", (): void => {
+			const playable: Playable = new Playable();
+
+			const point: TimelinePoint = playable.at(5);
+
+			const result: TimelinePoint = point
+				.element(createElement(), { opacity: 0 })
+				.element(createElement(), { left: 100 });
+
+			expect(result).toBe(point);
+			expect(playable.duration).toBe(5);
+		});
+
+		it("supports chaining visual declarations at absolute temporal positions", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createElement();
+
+			playable.at(2).element(element, { opacity: 0 }).atMillis(3500).element(element, { opacity: 1 });
+
+			expect(playable.duration).toBe(3.5);
+		});
+
+		it("supports visual declarations at the initial position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(0).element(createElement(), { opacity: 0 });
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("supports visual interpolation options", (): void => {
+			const playable: Playable = new Playable();
+
+			const point: TimelinePoint = playable.at(5);
+
+			const result: TimelinePoint = point.element(createElement(), { opacity: 1 }, { easing: "step-end" });
+
+			expect(result).toBe(point);
+			expect(playable.duration).toBe(5);
+		});
+
+		it("shares the duration with element selections", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createElement();
+
+			playable.element(element).at(2, { opacity: 0 });
+			playable.at(5).element(element, { opacity: 1 });
+
+			expect(playable.duration).toBe(5);
+
+			playable.clearAt(5);
+
+			expect(playable.duration).toBe(2);
+		});
+
+		it("supports combining visual declarations and child playback instructions", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			child.at(5);
+			parent.addChild(child);
+
+			parent.at(2).element(createElement(), { opacity: 0 }).play(child);
+
+			expect(parent.duration).toBe(7);
+		});
+
+		it("supports combining visual declarations and callbacks", (): void => {
+			const playable: Playable = new Playable();
+
+			const point: TimelinePoint = playable.at(5);
+
+			const result: TimelinePoint = point.element(createElement(), { opacity: 0 }).call((): void => {});
+
+			expect(result).toBe(point);
+			expect(playable.duration).toBe(5);
+		});
+
+		it("replaces its marker when registering a visual declaration", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
+
+			try {
+				point.element(createElement(), { opacity: 0 });
+
+				expect(remove).toHaveBeenCalledTimes(1);
+
+				point.element(createElement(), { opacity: 1 });
+
+				expect(remove).toHaveBeenCalledTimes(1);
+				expect(playable.duration).toBe(5);
+			} finally {
+				remove.mockRestore();
+			}
+		});
+
+		it("preserves its marker when registering empty visual declarations", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
+
+			try {
+				point.element(createElement(), {});
+
+				expect(remove).not.toHaveBeenCalled();
+				expect(playable.duration).toBe(5);
+
+				point.element(createElement(), { opacity: 0 });
+
+				expect(remove).toHaveBeenCalledTimes(1);
+			} finally {
+				remove.mockRestore();
+			}
+		});
+
+		it("preserves its marker when no elements match the selector", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			vi.stubGlobal("document", {
+				querySelectorAll: (): Element[] => []
+			});
+
+			const warning: MockInstance<typeof console.warn> = vi
+				.spyOn(console, "warn")
+				.mockImplementation((): void => {});
+
+			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
+
+			try {
+				point.element(".missing", { opacity: 0 });
+
+				expect(warning).toHaveBeenCalledTimes(1);
+				expect(remove).not.toHaveBeenCalled();
+
+				point.element(createElement(), { opacity: 0 });
+
+				expect(remove).toHaveBeenCalledTimes(1);
+				expect(playable.duration).toBe(5);
+			} finally {
+				remove.mockRestore();
+				warning.mockRestore();
+			}
+		});
+
+		it("preserves its marker when CSS normalization fails", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			const remove: MockInstance<Timeline["remove"]> = vi.spyOn(Timeline.prototype, "remove");
+
+			try {
+				expect(() => point.element(createElement(), { left: Infinity })).toThrow(RangeError);
+
+				expect(remove).not.toHaveBeenCalled();
+
+				point.element(createElement(), { left: 100 });
+
+				expect(remove).toHaveBeenCalledTimes(1);
+			} finally {
+				remove.mockRestore();
+			}
+		});
+
+		it("preserves visual declarations when clearing only markers", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5).element(createElement(), { opacity: 0 });
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+
+			playable.clearAt(5);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("supports registering visual declarations after clearing the temporal position", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			point.element(createElement(), { opacity: 0 });
+
+			playable.clearAt(5);
+
+			expect(playable.duration).toBe(0);
+
+			point.element(createElement(), { opacity: 1 });
+
+			expect(playable.duration).toBe(5);
 		});
 	});
 });
