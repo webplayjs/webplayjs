@@ -1,7 +1,7 @@
 /**
- * Identifies the playback operations that can be scheduled for a child playable.
+ * Identifies the playback operations that can be scheduled in a timeline.
  */
-export enum TimelineChildOperation {
+export enum TimelinePlaybackOperation {
 	Play = "play",
 	Reverse = "reverse",
 	Loop = "loop",

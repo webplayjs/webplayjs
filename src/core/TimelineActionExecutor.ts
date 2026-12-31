@@ -3,9 +3,11 @@ import type { Timeline } from "@/core/Timeline";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
+import type { TimelineSelfAction } from "@/interfaces/TimelineSelfAction";
 import type { TimelineTrigger } from "@/interfaces/TimelineTrigger";
 import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
 import type { TimelineErrorHandler } from "@/types/TimelineErrorHandler";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 import { toSeconds } from "@/utils/timeConversion";
 
 const INITIAL_EXECUTION_DEPTH: number = 0;
@@ -25,10 +27,12 @@ export class TimelineActionExecutor {
 	 *
 	 * @param timeline - The timeline containing the registered actions.
 	 * @param onError - The handler for action execution errors.
+	 * @param executeSelf - The optional handler for owning playable instructions.
 	 */
 	public constructor(
 		private readonly timeline: Timeline,
-		private readonly onError: TimelineErrorHandler = defaultErrorHandler
+		private readonly onError: TimelineErrorHandler = defaultErrorHandler,
+		private readonly executeSelf?: (command: TimelinePlaybackCommand) => void
 	) {}
 
 	/**
@@ -43,6 +47,7 @@ export class TimelineActionExecutor {
 	 *
 	 * Removed entries, markers and previously executed one-shot triggers are ignored.
 	 * Child actions are executed only when a child action handler is provided.
+	 * Self actions are executed only when an owning playable handler is configured.
 	 *
 	 * @param id - The identifier of the timeline entry.
 	 * @param playable - The playable that owns the executed action.
@@ -55,7 +60,7 @@ export class TimelineActionExecutor {
 			return;
 		}
 
-		const action: TimelineTrigger | TimelineChildAction = entry.action;
+		const action: TimelineTrigger | TimelineChildAction | TimelineSelfAction = entry.action;
 
 		if (this.activeEntries.has(entry)) {
 			return;
@@ -73,10 +78,15 @@ export class TimelineActionExecutor {
 		this.executionDepth++;
 
 		try {
-			const result: void | Promise<void> =
-				action.type === TimelineActionType.Trigger
-					? action.callback(toSeconds(entry.time), playable)
-					: executeChild?.(action, id);
+			let result: void | Promise<void>;
+
+			if (action.type === TimelineActionType.Trigger) {
+				result = action.callback(toSeconds(entry.time), playable);
+			} else if (action.type === TimelineActionType.Child) {
+				result = executeChild?.(action, id);
+			} else {
+				result = this.executeSelf?.(action.command);
+			}
 
 			if (result !== undefined) {
 				void Promise.resolve(result).catch((error: unknown): void => {

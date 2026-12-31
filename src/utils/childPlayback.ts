@@ -1,9 +1,9 @@
 import { PlaybackState } from "@/enums/PlaybackState";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { PlaybackPosition } from "@/interfaces/PlaybackPosition";
 import type { LoopMode } from "@/types/LoopMode";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 import {
 	getPlaybackDuration,
 	getPlaybackElapsedTime,
@@ -202,28 +202,28 @@ const finishChildPlayback = (state: ChildPlaybackState, duration: number): Child
 export const applyChildPlaybackCommand = (
 	state: ChildPlaybackState,
 	duration: number,
-	command: TimelineChildCommand
+	command: TimelinePlaybackCommand
 ): ChildPlaybackState => {
 	switch (command.operation) {
-		case TimelineChildOperation.Play:
+		case TimelinePlaybackOperation.Play:
 			return startChildPlayback(state, duration, NORMAL_MODE, SINGLE_ITERATION, command.independent);
 
-		case TimelineChildOperation.Reverse:
+		case TimelinePlaybackOperation.Reverse:
 			return startChildPlayback(state, duration, REVERSE_MODE, SINGLE_ITERATION, command.independent);
 
-		case TimelineChildOperation.Loop:
+		case TimelinePlaybackOperation.Loop:
 			return startChildPlayback(state, duration, command.mode, command.iterations, command.independent);
 
-		case TimelineChildOperation.Pause:
+		case TimelinePlaybackOperation.Pause:
 			return pauseChildPlayback(state);
 
-		case TimelineChildOperation.Stop:
+		case TimelinePlaybackOperation.Stop:
 			return stopChildPlayback(state, duration);
 
-		case TimelineChildOperation.Seek:
+		case TimelinePlaybackOperation.Seek:
 			return seekChildPlayback(state, duration, command.time);
 
-		case TimelineChildOperation.Finish:
+		case TimelinePlaybackOperation.Finish:
 			return finishChildPlayback(state, duration);
 	}
 };

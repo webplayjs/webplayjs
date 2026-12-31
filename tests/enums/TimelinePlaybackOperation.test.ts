@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 
-describe("TimelineChildOperation", (): void => {
+describe("TimelinePlaybackOperation", (): void => {
 	it("defines the supported child playback operations", (): void => {
-		expect(Object.values(TimelineChildOperation)).toEqual([
+		expect(Object.values(TimelinePlaybackOperation)).toEqual([
 			"play",
 			"reverse",
 			"loop",

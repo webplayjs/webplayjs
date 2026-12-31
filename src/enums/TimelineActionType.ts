@@ -4,5 +4,6 @@
 export enum TimelineActionType {
 	Marker = "marker",
 	Trigger = "trigger",
-	Child = "child"
+	Child = "child",
+	Self = "self"
 }

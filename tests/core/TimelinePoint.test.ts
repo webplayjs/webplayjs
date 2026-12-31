@@ -4,8 +4,10 @@ import { Playable } from "@/core/Playable";
 import { Timeline } from "@/core/Timeline";
 import type { TimelinePoint } from "@/core/TimelinePoint";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
+import type { TimeValue } from "@/types/TimeValue";
 
 import { createFakeElement } from "../helpers/createFakeElement";
 
@@ -397,6 +399,120 @@ describe("TimelinePoint", (): void => {
 			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
 				{ action: { type: TimelineActionType.Marker } },
 				{ action: { callback: callbackB } }
+			]);
+		});
+	});
+
+	describe("self playback controls", (): void => {
+		it("registers playback instructions without requiring a child", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(5);
+
+			const result: TimelinePoint = point
+				.play({ independent: true })
+				.reverse()
+				.loop({ iterations: 2, mode: "pingPong" })
+				.pause({ all: true })
+				.stop({ all: true })
+				.seek("2s")
+				.seekMillis(2500)
+				.finish();
+
+			expect(result).toBe(point);
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Play,
+							independent: true
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Reverse,
+							independent: false
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Loop,
+							independent: false,
+							iterations: 2,
+							mode: "pingPong"
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Pause,
+							all: true
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Stop,
+							all: true
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Seek,
+							time: 2000
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Seek,
+							time: 2500
+						}
+					}
+				},
+				{
+					action: {
+						type: TimelineActionType.Self,
+						command: {
+							operation: TimelinePlaybackOperation.Finish
+						}
+					}
+				}
+			]);
+
+			expect(getTimeline(playable).getChildEntries(playable)).toHaveLength(0);
+		});
+
+		it("rejects child seeks without a target position", (): void => {
+			const playable: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			playable.addChild(child);
+
+			const point: TimelinePoint = playable.at(5);
+
+			expect(() => point.seek(child, undefined as unknown as TimeValue)).toThrow(TypeError);
+
+			expect(() => point.seekMillis(child, undefined as unknown as number)).toThrow(TypeError);
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
+				{ action: { type: TimelineActionType.Marker } }
 			]);
 		});
 	});
