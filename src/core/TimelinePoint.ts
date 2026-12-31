@@ -1,3 +1,4 @@
+import type { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
 import type { Playable } from "@/core/Playable";
 import { TimelineActionType } from "@/enums/TimelineActionType";
 import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
@@ -10,6 +11,7 @@ import type { LoopMode } from "@/types/LoopMode";
 import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelineElementSelector } from "@/types/TimelineElementSelector";
 import type { TimeValue } from "@/types/TimeValue";
 import { normalizeIterations, normalizeLoopMode } from "@/utils/playbackPosition";
 import { normalizeMillis, toMillis } from "@/utils/timeConversion";
@@ -22,14 +24,16 @@ const DEFAULT_LOOP_MODE: LoopMode = "normal";
  */
 export class TimelinePoint {
 	/**
-	 * Creates a temporal reference with a bound action registrar.
+	 * Creates a temporal reference with bound action and element registrars.
 	 *
 	 * @param playable - The playable that owns the temporal reference.
 	 * @param registerAction - The registrar bound to the temporal position.
+	 * @param selectElement - The element selector bound to the temporal position.
 	 */
 	public constructor(
 		private readonly playable: Playable,
-		private readonly registerAction: TimelineActionRegistrar
+		private readonly registerAction: TimelineActionRegistrar,
+		private readonly selectElement: TimelineElementSelector
 	) {}
 
 	/**
@@ -39,7 +43,7 @@ export class TimelinePoint {
 	 * @returns This temporal reference.
 	 * @throws {TypeError} If the callback is not a function.
 	 */
-	public call(callback: TimelineCallback): TimelinePoint {
+	public call(callback: TimelineCallback): this {
 		return this.addTrigger(callback, false);
 	}
 
@@ -50,7 +54,7 @@ export class TimelinePoint {
 	 * @returns This temporal reference.
 	 * @throws {TypeError} If the callback is not a function.
 	 */
-	public once(callback: TimelineCallback): TimelinePoint {
+	public once(callback: TimelineCallback): this {
 		return this.addTrigger(callback, true);
 	}
 
@@ -79,29 +83,24 @@ export class TimelinePoint {
 	}
 
 	/**
-	 * Registers visual declarations for a DOM element or CSS selector
-	 * at this temporal position.
+	 * Selects DOM elements at this temporal position.
+	 *
+	 * Optionally registers visual declarations for the selected elements.
 	 *
 	 * @param target - A DOM element or CSS selector.
-	 * @param properties - The CSS declarations to reach at this position.
-	 * @param options - The interpolation options for the visual declaration.
-	 * @returns This temporal reference.
+	 * @param properties - Optional CSS declarations to reach at this position.
+	 * @param options - The default interpolation options for the selection.
+	 * @returns A new element and temporal reference.
 	 * @throws {TypeError} If the target or CSS declarations are invalid.
 	 * @throws {RangeError} If a numeric CSS value is invalid.
 	 * @throws {DOMException} If the selector syntax is invalid.
 	 */
 	public element(
 		target: Element | string,
-		properties: CSSProperties,
+		properties?: CSSProperties,
 		options: ElementAnimationOptions = {}
-	): TimelinePoint {
-		this.registerAction({
-			target,
-			properties,
-			options
-		});
-
-		return this;
+	): ElementTimelinePoint {
+		return this.selectElement(target, properties, options);
 	}
 
 	/**
@@ -111,7 +110,7 @@ export class TimelinePoint {
 	 * @param options - The playback options.
 	 * @returns This temporal reference.
 	 */
-	public play(child: Playable, options: PlayOptions = {}): TimelinePoint {
+	public play(child: Playable, options: PlayOptions = {}): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Play,
 			independent: options.independent ?? false
@@ -125,7 +124,7 @@ export class TimelinePoint {
 	 * @param options - The playback options.
 	 * @returns This temporal reference.
 	 */
-	public reverse(child: Playable, options: PlayOptions = {}): TimelinePoint {
+	public reverse(child: Playable, options: PlayOptions = {}): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Reverse,
 			independent: options.independent ?? false
@@ -139,7 +138,7 @@ export class TimelinePoint {
 	 * @param options - The loop configuration.
 	 * @returns This temporal reference.
 	 */
-	public loop(child: Playable, options: LoopOptions = {}): TimelinePoint {
+	public loop(child: Playable, options: LoopOptions = {}): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Loop,
 			independent: options.independent ?? false,
@@ -155,7 +154,7 @@ export class TimelinePoint {
 	 * @param options - The propagation scope of the operation.
 	 * @returns This temporal reference.
 	 */
-	public pause(child: Playable, options: PlaybackScopeOptions = {}): TimelinePoint {
+	public pause(child: Playable, options: PlaybackScopeOptions = {}): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Pause,
 			all: options.all ?? false
@@ -169,7 +168,7 @@ export class TimelinePoint {
 	 * @param options - The propagation scope of the operation.
 	 * @returns This temporal reference.
 	 */
-	public stop(child: Playable, options: PlaybackScopeOptions = {}): TimelinePoint {
+	public stop(child: Playable, options: PlaybackScopeOptions = {}): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Stop,
 			all: options.all ?? false
@@ -185,7 +184,7 @@ export class TimelinePoint {
 	 * @param time - The target position.
 	 * @returns This temporal reference.
 	 */
-	public seek(child: Playable, time: TimeValue): TimelinePoint {
+	public seek(child: Playable, time: TimeValue): this {
 		return this.seekMillis(child, toMillis(time));
 	}
 
@@ -196,7 +195,7 @@ export class TimelinePoint {
 	 * @param time - The target position in milliseconds.
 	 * @returns This temporal reference.
 	 */
-	public seekMillis(child: Playable, time: number): TimelinePoint {
+	public seekMillis(child: Playable, time: number): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Seek,
 			time: normalizeMillis(time)
@@ -209,13 +208,13 @@ export class TimelinePoint {
 	 * @param child - The child playable to finish.
 	 * @returns This temporal reference.
 	 */
-	public finish(child: Playable): TimelinePoint {
+	public finish(child: Playable): this {
 		return this.addChildCommand(child, {
 			operation: TimelineChildOperation.Finish
 		});
 	}
 
-	private addTrigger(callback: TimelineCallback, once: boolean): TimelinePoint {
+	private addTrigger(callback: TimelineCallback, once: boolean): this {
 		if (typeof callback !== "function") {
 			throw new TypeError("Timeline callback must be a function.");
 		}
@@ -229,7 +228,7 @@ export class TimelinePoint {
 		return this;
 	}
 
-	private addChildCommand(child: Playable, command: TimelineChildCommand): TimelinePoint {
+	private addChildCommand(child: Playable, command: TimelineChildCommand): this {
 		this.registerAction({
 			type: TimelineActionType.Child,
 			child,
