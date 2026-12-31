@@ -1,6 +1,6 @@
 import type { Playable } from "@/core/Playable";
 import type { TimelineActionType } from "@/enums/TimelineActionType";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 
 /**
  * Represents a scheduled playback instruction targeting a direct child.
@@ -8,5 +8,5 @@ import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
 export interface TimelineChildAction {
 	readonly type: TimelineActionType.Child;
 	readonly child: Playable;
-	readonly command: TimelineChildCommand;
+	readonly command: TimelinePlaybackCommand;
 }

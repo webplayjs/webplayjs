@@ -8,7 +8,7 @@ import { Timeline } from "@/core/Timeline";
 import type { TimelinePoint } from "@/core/TimelinePoint";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
@@ -5181,7 +5181,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Play,
+						operation: TimelinePlaybackOperation.Play,
 						independent: false
 					}
 				},
@@ -5189,7 +5189,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Reverse,
+						operation: TimelinePlaybackOperation.Reverse,
 						independent: false
 					}
 				},
@@ -5197,7 +5197,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: false,
 						iterations: Infinity,
 						mode: "normal"
@@ -5207,7 +5207,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Pause,
+						operation: TimelinePlaybackOperation.Pause,
 						all: false
 					}
 				},
@@ -5215,7 +5215,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Stop,
+						operation: TimelinePlaybackOperation.Stop,
 						all: false
 					}
 				},
@@ -5223,7 +5223,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Seek,
+						operation: TimelinePlaybackOperation.Seek,
 						time: 1000
 					}
 				},
@@ -5231,7 +5231,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Finish
+						operation: TimelinePlaybackOperation.Finish
 					}
 				}
 			]);
@@ -5265,19 +5265,19 @@ describe("Playable", (): void => {
 			).toMatchObject([
 				{
 					command: {
-						operation: TimelineChildOperation.Play,
+						operation: TimelinePlaybackOperation.Play,
 						independent: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Reverse,
+						operation: TimelinePlaybackOperation.Reverse,
 						independent: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: true,
 						iterations: 3,
 						mode: "pingPong"
@@ -5285,19 +5285,19 @@ describe("Playable", (): void => {
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Pause,
+						operation: TimelinePlaybackOperation.Pause,
 						all: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Stop,
+						operation: TimelinePlaybackOperation.Stop,
 						all: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Seek,
+						operation: TimelinePlaybackOperation.Seek,
 						time: 1500
 					}
 				}
@@ -5318,7 +5318,7 @@ describe("Playable", (): void => {
 				{
 					action: {
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: true
 						}
 					}
@@ -5502,9 +5502,9 @@ describe("Playable", (): void => {
 			expect(entries.map((entry) => entry.time)).toEqual([2000, 2000, 5000]);
 
 			expect(entries.map((entry) => entry.action.command.operation)).toEqual([
-				TimelineChildOperation.Pause,
-				TimelineChildOperation.Stop,
-				TimelineChildOperation.Play
+				TimelinePlaybackOperation.Pause,
+				TimelinePlaybackOperation.Stop,
+				TimelinePlaybackOperation.Play
 			]);
 		});
 

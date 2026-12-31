@@ -13,7 +13,7 @@ import { TimelinePoint } from "@/core/TimelinePoint";
 import { TimelineTraversal } from "@/core/TimelineTraversal";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResolution";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
@@ -43,8 +43,8 @@ import type { TimelineAction } from "@/types/TimelineAction";
 import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
 import type { TimelineElementSelector } from "@/types/TimelineElementSelector";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 import { normalizeCSSProperties } from "@/utils/cssNormalization";
@@ -202,6 +202,7 @@ export class Playable {
 	 * Independent playback belonging to the same instruction is preserved.
 	 * When all is enabled, every descendant is stopped without reconstruction.
 	 * Initial triggers are executed for playables that transition to the stopped state.
+	 * Scheduled local playback instructions are not executed during this operation.
 	 *
 	 * @param options - The scope of the stop operation.
 	 */
@@ -566,7 +567,13 @@ export class Playable {
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 	private readonly timeline: Timeline = new Timeline();
-	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(this.timeline);
+	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(
+		this.timeline,
+		undefined,
+		(command: TimelinePlaybackCommand): void => {
+			this.executePlaybackCommand(command, this.operationTimestamp);
+		}
+	);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
 	private readonly childPlayables: Set<Playable> = new Set<Playable>();
@@ -1189,7 +1196,8 @@ export class Playable {
 			: context.transitions.map((transition): (() => void) =>
 					transition.playable.createPointExecution(
 						transition.playable.traversedPosition,
-						transition.timestamp
+						transition.timestamp,
+						true
 					)
 				);
 
@@ -2122,13 +2130,26 @@ export class Playable {
 		}
 	}
 
-	private createPointExecution(position: PlaybackPosition, timestamp?: number): () => void {
+	private createPointExecution(
+		position: PlaybackPosition,
+		timestamp?: number,
+		triggersOnly: boolean = false
+	): () => void {
 		const generation: symbol = this.traversalGeneration;
 		const visit: TimelineVisit = this.createTimelineVisit(position);
 
+		const executionVisit: TimelineVisit = triggersOnly
+			? {
+					...visit,
+					entries: visit.entries.filter(
+						(entry: TimelineEntry): boolean => entry.action.type === TimelineActionType.Trigger
+					)
+				}
+			: visit;
+
 		return (): void => {
 			if (generation === this.traversalGeneration) {
-				this.executeTimelineVisit(visit, false, timestamp);
+				this.executeTimelineVisit(executionVisit, false, timestamp);
 			}
 		};
 	}
@@ -2402,59 +2423,47 @@ export class Playable {
 
 	private executeChildAction(action: TimelineChildAction, id: number, timestamp: number): void {
 		const child: Playable = action.child;
-		const command: TimelineChildCommand = action.command;
 		const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
 
 		child.parentInstructionId = id;
 
+		child.executePlaybackCommand(action.command, childTimestamp);
+	}
+
+	private executePlaybackCommand(command: TimelinePlaybackCommand, timestamp?: number): void {
 		switch (command.operation) {
-			case TimelineChildOperation.Play:
-				child.startPlayback(
-					NORMAL_MODE,
-					SINGLE_ITERATION,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Play:
+				this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Reverse:
-				child.startPlayback(
-					REVERSE_MODE,
-					SINGLE_ITERATION,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Reverse:
+				this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Loop:
-				child.startPlayback(
-					command.mode,
-					command.iterations,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Loop:
+				this.startPlayback(command.mode, command.iterations, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Pause:
-				child.pauseAt(command.all, childTimestamp);
+			case TimelinePlaybackOperation.Pause:
+				this.pauseAt(command.all, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Stop:
-				child.stopAt(command.all, childTimestamp);
+			case TimelinePlaybackOperation.Stop:
+				this.stopAt(command.all, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Seek:
-				child.seekAt(command.time, childTimestamp);
+			case TimelinePlaybackOperation.Seek:
+				this.seekAt(command.time, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Finish:
-				child.finishPlayback(childTimestamp);
+			case TimelinePlaybackOperation.Finish:
+				this.finishPlayback(timestamp);
 
 				return;
 		}

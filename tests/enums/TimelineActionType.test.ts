@@ -14,4 +14,8 @@ describe("TimelineActionType", (): void => {
 	it("defines the child action type", (): void => {
 		expect(TimelineActionType.Child).toBe("child");
 	});
+
+	it("defines the self playback action type", (): void => {
+		expect(TimelineActionType.Self).toBe("self");
+	});
 });
