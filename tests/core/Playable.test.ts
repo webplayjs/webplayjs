@@ -6754,4 +6754,58 @@ describe("Playable", (): void => {
 			expect(childContext.scheduler.size).toBe(0);
 		});
 	});
+
+	describe("atEnd", (): void => {
+		it("references the initial position of an empty playable", (): void => {
+			const playable: Playable = new Playable();
+
+			let executions: number = 0;
+
+			playable.atEnd().call((): void => {
+				executions++;
+			});
+
+			expect(playable.duration).toBe(0);
+			expect(executions).toBe(1);
+		});
+
+		it("preserves the referenced duration after extending the timeline", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+
+			const point: TimelinePoint = playable.atEnd();
+
+			playable.at(10);
+
+			point.call((): void => {});
+
+			playable.clearAt(10);
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("supports sequential child playback using the calculated duration", (): void => {
+			const parent: Playable = new Playable();
+			const first: Playable = new Playable();
+			const second: Playable = new Playable();
+
+			first.at(10);
+			second.at(4);
+
+			parent.addChild(first);
+			parent.addChild(second);
+
+			parent.at(0).play(first);
+			parent.at(4).pause(first);
+			parent.at(6).play(first);
+
+			expect(parent.duration).toBe(12);
+
+			parent.atEnd().play(second);
+
+			expect(parent.duration).toBe(16);
+		});
+	});
 });

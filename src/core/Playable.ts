@@ -322,6 +322,17 @@ export class Playable {
 	}
 
 	/**
+	 * Registers a temporal marker at the current calculated duration.
+	 *
+	 * The resulting reference remains unchanged if the duration changes later.
+	 *
+	 * @returns A new temporal reference at the end of the timeline.
+	 */
+	public atEnd(): TimelinePoint {
+		return this.at(this.duration);
+	}
+
+	/**
 	 * Removes actions registered at an absolute temporal position.
 	 *
 	 * Numeric values are expressed in seconds.
@@ -1306,6 +1317,7 @@ export class Playable {
 		const easing: string = options.easing ?? DEFAULT_EASING;
 
 		const selection: ElementSelection = new ElementSelection(
+			this,
 			(
 				time: number,
 				value: CSSProperties | TimelineCallback | undefined,

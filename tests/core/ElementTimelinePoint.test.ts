@@ -228,4 +228,38 @@ describe("ElementTimelinePoint", (): void => {
 			expect(playable.duration).toBe(8);
 		});
 	});
+
+	describe("atEnd", (): void => {
+		it("preserves the element selection when referencing the timeline end", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createFakeElement();
+
+			const addKeyframe: MockInstance<ElementRegistry["addKeyframe"]> = vi.spyOn(
+				ElementRegistry.prototype,
+				"addKeyframe"
+			);
+
+			const point: ElementTimelinePoint = playable.element(element).at(2, { opacity: 0 });
+
+			playable.at(5);
+
+			const end: ElementTimelinePoint = point.atEnd();
+
+			const callback: () => void = (): void => {};
+
+			end.call(callback);
+			end.at(8, { opacity: 1 });
+
+			expect(end).not.toBe(point);
+
+			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
+				{ action: { type: TimelineActionType.Marker } },
+				{ action: { callback } }
+			]);
+
+			expect(addKeyframe.mock.calls.map(([elements]) => elements)).toEqual([[element], [element]]);
+
+			expect(addKeyframe.mock.calls.map(([, keyframe]) => keyframe.time)).toEqual([2000, 8000]);
+		});
+	});
 });

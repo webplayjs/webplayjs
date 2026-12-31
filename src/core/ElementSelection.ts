@@ -1,4 +1,5 @@
 import type { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
+import type { Playable } from "@/core/Playable";
 import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
 import type { CSSProperties } from "@/types/CSSProperties";
 import type { TimelineCallback } from "@/types/TimelineCallback";
@@ -16,9 +17,11 @@ export class ElementSelection {
 	/**
 	 * Creates an element selection with a bound temporal reference factory.
 	 *
+	 * @param playable - The playable that owns the element selection.
 	 * @param createPoint - The factory associated with the selected elements.
 	 */
 	public constructor(
+		private readonly playable: Playable,
 		private readonly createPoint: (
 			time: number,
 			value: CSSProperties | TimelineCallback | undefined,
@@ -71,5 +74,16 @@ export class ElementSelection {
 		}
 
 		return this.createPoint(milliseconds, value, options);
+	}
+
+	/**
+	 * Creates a temporal reference at the current calculated duration.
+	 *
+	 * Preserves the associated element selection.
+	 *
+	 * @returns A new element and temporal reference at the end of the timeline.
+	 */
+	public atEnd(): ElementTimelinePoint {
+		return this.at(this.playable.duration);
 	}
 }
