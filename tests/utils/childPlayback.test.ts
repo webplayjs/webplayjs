@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { PlaybackState } from "@/enums/PlaybackState";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 import {
 	advanceChildPlayback,
 	applyChildPlaybackCommand,
@@ -13,44 +13,44 @@ import {
 
 const DURATION: number = 5000;
 
-const PLAY: TimelineChildCommand = {
-	operation: TimelineChildOperation.Play,
+const PLAY: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Play,
 	independent: false
 };
 
-const INDEPENDENT_PLAY: TimelineChildCommand = {
-	operation: TimelineChildOperation.Play,
+const INDEPENDENT_PLAY: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Play,
 	independent: true
 };
 
-const REVERSE: TimelineChildCommand = {
-	operation: TimelineChildOperation.Reverse,
+const REVERSE: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Reverse,
 	independent: false
 };
 
-const PAUSE: TimelineChildCommand = {
-	operation: TimelineChildOperation.Pause,
+const PAUSE: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Pause,
 	all: false
 };
 
-const STOP: TimelineChildCommand = {
-	operation: TimelineChildOperation.Stop,
+const STOP: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Stop,
 	all: false
 };
 
-const FINISH: TimelineChildCommand = {
-	operation: TimelineChildOperation.Finish
+const FINISH: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Finish
 };
 
-const LOOP: TimelineChildCommand = {
-	operation: TimelineChildOperation.Loop,
+const LOOP: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Loop,
 	independent: false,
 	iterations: 3,
 	mode: "normal"
 };
 
-const INFINITE_LOOP: TimelineChildCommand = {
-	operation: TimelineChildOperation.Loop,
+const INFINITE_LOOP: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Loop,
 	independent: false,
 	iterations: Infinity,
 	mode: "pingPong"
@@ -251,7 +251,7 @@ describe("childPlayback", (): void => {
 			const state: ChildPlaybackState = createPlayingState();
 
 			const result: ChildPlaybackState = applyChildPlaybackCommand(state, DURATION, {
-				operation: TimelineChildOperation.Seek,
+				operation: TimelinePlaybackOperation.Seek,
 				time: 3000
 			});
 
@@ -264,7 +264,7 @@ describe("childPlayback", (): void => {
 			const state: ChildPlaybackState = createChildPlaybackState();
 
 			const result: ChildPlaybackState = applyChildPlaybackCommand(state, DURATION, {
-				operation: TimelineChildOperation.Seek,
+				operation: TimelinePlaybackOperation.Seek,
 				time: 3000
 			});
 
@@ -276,7 +276,7 @@ describe("childPlayback", (): void => {
 			const state: ChildPlaybackState = createChildPlaybackState();
 
 			const result: ChildPlaybackState = applyChildPlaybackCommand(state, DURATION, {
-				operation: TimelineChildOperation.Seek,
+				operation: TimelinePlaybackOperation.Seek,
 				time: -1000
 			});
 
@@ -288,7 +288,7 @@ describe("childPlayback", (): void => {
 			const state: ChildPlaybackState = createPlayingState();
 
 			const result: ChildPlaybackState = applyChildPlaybackCommand(state, DURATION, {
-				operation: TimelineChildOperation.Seek,
+				operation: TimelinePlaybackOperation.Seek,
 				time: 6000
 			});
 

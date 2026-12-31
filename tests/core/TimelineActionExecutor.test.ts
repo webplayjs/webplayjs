@@ -4,8 +4,10 @@ import { Playable } from "@/core/Playable";
 import { Timeline } from "@/core/Timeline";
 import { TimelineActionExecutor } from "@/core/TimelineActionExecutor";
 import { TimelineActionType } from "@/enums/TimelineActionType";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 
 const registerTrigger = (timeline: Timeline, callback: TimelineCallback, once: boolean = false): number =>
 	timeline.register(1500, {
@@ -248,6 +250,83 @@ describe("TimelineActionExecutor", (): void => {
 			executor.execute(id, playable);
 
 			expect(count).toBe(2);
+		});
+
+		it("executes self playback instructions through the configured handler", (): void => {
+			const timeline: Timeline = new Timeline();
+			const playable: Playable = new Playable();
+			const commands: TimelinePlaybackCommand[] = [];
+
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(
+				timeline,
+				undefined,
+				(command: TimelinePlaybackCommand): void => {
+					commands.push(command);
+				}
+			);
+
+			const id: number = timeline.register(1500, {
+				type: TimelineActionType.Self,
+				command: {
+					operation: TimelinePlaybackOperation.Pause,
+					all: false
+				}
+			});
+
+			executor.execute(id, playable);
+			executor.execute(id, playable);
+
+			expect(commands).toEqual([
+				{ operation: TimelinePlaybackOperation.Pause, all: false },
+				{ operation: TimelinePlaybackOperation.Pause, all: false }
+			]);
+
+			expect(executor.isExecuting).toBe(false);
+		});
+
+		it("ignores self instructions without a configured handler", (): void => {
+			const timeline: Timeline = new Timeline();
+			const playable: Playable = new Playable();
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline);
+
+			const id: number = timeline.register(1500, {
+				type: TimelineActionType.Self,
+				command: {
+					operation: TimelinePlaybackOperation.Play,
+					independent: false
+				}
+			});
+
+			executor.execute(id, playable);
+
+			expect(executor.isExecuting).toBe(false);
+			expect(timeline.size).toBe(1);
+		});
+
+		it("prevents recursive execution of an active self instruction", (): void => {
+			const timeline: Timeline = new Timeline();
+			const playable: Playable = new Playable();
+
+			let executions: number = 0;
+
+			const executor: TimelineActionExecutor = new TimelineActionExecutor(timeline, undefined, (): void => {
+				executions++;
+
+				executor.execute(id, playable);
+			});
+
+			const id: number = timeline.register(1500, {
+				type: TimelineActionType.Self,
+				command: {
+					operation: TimelinePlaybackOperation.Seek,
+					time: 1500
+				}
+			});
+
+			executor.execute(id, playable);
+
+			expect(executions).toBe(1);
+			expect(executor.isExecuting).toBe(false);
 		});
 	});
 

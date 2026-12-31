@@ -5,35 +5,35 @@ import { Playable } from "@/core/Playable";
 import { Timeline } from "@/core/Timeline";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResolution";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 
 interface ScheduledCommand {
 	readonly time: number;
-	readonly command: TimelineChildCommand;
+	readonly command: TimelinePlaybackCommand;
 }
 
 const DURATION: number = 5000;
 
-const PLAY: TimelineChildCommand = {
-	operation: TimelineChildOperation.Play,
+const PLAY: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Play,
 	independent: false
 };
 
-const PAUSE: TimelineChildCommand = {
-	operation: TimelineChildOperation.Pause,
+const PAUSE: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Pause,
 	all: false
 };
 
-const STOP: TimelineChildCommand = {
-	operation: TimelineChildOperation.Stop,
+const STOP: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Stop,
 	all: false
 };
 
-const INDEPENDENT_PLAY: TimelineChildCommand = {
-	operation: TimelineChildOperation.Play,
+const INDEPENDENT_PLAY: TimelinePlaybackCommand = {
+	operation: TimelinePlaybackOperation.Play,
 	independent: true
 };
 
@@ -99,7 +99,7 @@ describe("ChildPlaybackTrack", (): void => {
 				{
 					time: 2000,
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: false,
 						iterations: 3,
 						mode: "normal"
@@ -115,7 +115,7 @@ describe("ChildPlaybackTrack", (): void => {
 				{
 					time: 2000,
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: false,
 						iterations: Infinity,
 						mode: "normal"
@@ -157,7 +157,7 @@ describe("ChildPlaybackTrack", (): void => {
 				{
 					time: 3000,
 					command: {
-						operation: TimelineChildOperation.Seek,
+						operation: TimelinePlaybackOperation.Seek,
 						time: 4000
 					}
 				}
@@ -298,7 +298,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					}
@@ -319,21 +319,21 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					},
 					{
 						time: 5000,
 						command: {
-							operation: TimelineChildOperation.Pause,
+							operation: TimelinePlaybackOperation.Pause,
 							all: false
 						}
 					},
 					{
 						time: 5000,
 						command: {
-							operation: TimelineChildOperation.Seek,
+							operation: TimelinePlaybackOperation.Seek,
 							time: 7000
 						}
 					}
@@ -357,7 +357,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					}
@@ -382,7 +382,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Loop,
+							operation: TimelinePlaybackOperation.Loop,
 							iterations: Infinity,
 							mode: "normal",
 							independent: false
@@ -414,7 +414,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Loop,
+							operation: TimelinePlaybackOperation.Loop,
 							iterations: Infinity,
 							mode: "pingPong",
 							independent: false
@@ -446,7 +446,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: true
 						}
 					}
@@ -467,21 +467,21 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					},
 					{
 						time: 5000,
 						command: {
-							operation: TimelineChildOperation.Pause,
+							operation: TimelinePlaybackOperation.Pause,
 							all: false
 						}
 					},
 					{
 						time: 8000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					}
@@ -503,14 +503,14 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: false
 						}
 					},
 					{
 						time: 10000,
 						command: {
-							operation: TimelineChildOperation.Pause,
+							operation: TimelinePlaybackOperation.Pause,
 							all: false
 						}
 					}
@@ -536,7 +536,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Loop,
+							operation: TimelinePlaybackOperation.Loop,
 							iterations: Infinity,
 							mode: "normal",
 							independent: false
@@ -555,7 +555,7 @@ describe("ChildPlaybackTrack", (): void => {
 					{
 						time: 2000,
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: true
 						}
 					}

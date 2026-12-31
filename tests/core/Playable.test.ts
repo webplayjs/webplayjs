@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, type MockInstance, vi } from "vitest";
 
+import type { ElementSelection } from "@/core/ElementSelection";
 import { Playable } from "@/core/Playable";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
@@ -7,13 +8,14 @@ import { Timeline } from "@/core/Timeline";
 import type { TimelinePoint } from "@/core/TimelinePoint";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
 
+import { createFakeAnimation, createFakeElement } from "../helpers/createFakeElement";
 import { FakeSchedulerEnvironment } from "../helpers/FakeSchedulerEnvironment";
 
 interface PlayableTestContext {
@@ -5179,7 +5181,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Play,
+						operation: TimelinePlaybackOperation.Play,
 						independent: false
 					}
 				},
@@ -5187,7 +5189,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Reverse,
+						operation: TimelinePlaybackOperation.Reverse,
 						independent: false
 					}
 				},
@@ -5195,7 +5197,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: false,
 						iterations: Infinity,
 						mode: "normal"
@@ -5205,7 +5207,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Pause,
+						operation: TimelinePlaybackOperation.Pause,
 						all: false
 					}
 				},
@@ -5213,7 +5215,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Stop,
+						operation: TimelinePlaybackOperation.Stop,
 						all: false
 					}
 				},
@@ -5221,7 +5223,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Seek,
+						operation: TimelinePlaybackOperation.Seek,
 						time: 1000
 					}
 				},
@@ -5229,7 +5231,7 @@ describe("Playable", (): void => {
 					type: TimelineActionType.Child,
 					child,
 					command: {
-						operation: TimelineChildOperation.Finish
+						operation: TimelinePlaybackOperation.Finish
 					}
 				}
 			]);
@@ -5263,19 +5265,19 @@ describe("Playable", (): void => {
 			).toMatchObject([
 				{
 					command: {
-						operation: TimelineChildOperation.Play,
+						operation: TimelinePlaybackOperation.Play,
 						independent: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Reverse,
+						operation: TimelinePlaybackOperation.Reverse,
 						independent: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Loop,
+						operation: TimelinePlaybackOperation.Loop,
 						independent: true,
 						iterations: 3,
 						mode: "pingPong"
@@ -5283,19 +5285,19 @@ describe("Playable", (): void => {
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Pause,
+						operation: TimelinePlaybackOperation.Pause,
 						all: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Stop,
+						operation: TimelinePlaybackOperation.Stop,
 						all: true
 					}
 				},
 				{
 					command: {
-						operation: TimelineChildOperation.Seek,
+						operation: TimelinePlaybackOperation.Seek,
 						time: 1500
 					}
 				}
@@ -5316,7 +5318,7 @@ describe("Playable", (): void => {
 				{
 					action: {
 						command: {
-							operation: TimelineChildOperation.Play,
+							operation: TimelinePlaybackOperation.Play,
 							independent: true
 						}
 					}
@@ -5500,9 +5502,9 @@ describe("Playable", (): void => {
 			expect(entries.map((entry) => entry.time)).toEqual([2000, 2000, 5000]);
 
 			expect(entries.map((entry) => entry.action.command.operation)).toEqual([
-				TimelineChildOperation.Pause,
-				TimelineChildOperation.Stop,
-				TimelineChildOperation.Play
+				TimelinePlaybackOperation.Pause,
+				TimelinePlaybackOperation.Stop,
+				TimelinePlaybackOperation.Play
 			]);
 		});
 
@@ -5543,6 +5545,1267 @@ describe("Playable", (): void => {
 			parent.removeChild(child);
 
 			expect(getTimeline(parent).getChildEntries(child)).toEqual([]);
+		});
+	});
+
+	describe("element", (): void => {
+		beforeEach((): void => {
+			vi.stubGlobal("Element", EventTarget);
+		});
+
+		afterEach((): void => {
+			vi.unstubAllGlobals();
+		});
+
+		it("registers visual keyframes and derives their duration", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			selection.at(0, { opacity: 0 }).at(2, { opacity: 1 }).at(5, { opacity: 0 });
+
+			expect(playable.duration).toBe(5);
+			expect(playable.playbackDuration).toBe(5);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("does not extend the duration when selecting an element without declarations", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement());
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("supports multiple selections of the same element", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createFakeElement();
+
+			const first: ElementSelection = playable.element(element);
+			const second: ElementSelection = playable.element(element);
+
+			first.at(5, { opacity: 0 });
+			second.at(2, { left: 100 });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("includes the greatest temporal position across multiple elements", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(5, { opacity: 0 });
+			playable.element(createFakeElement()).at(10, { opacity: 1 });
+			playable.element(createFakeElement()).at(3, { left: 100 });
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("resolves selectors only when the selection is created", (): void => {
+			const playable: Playable = new Playable();
+
+			const querySelectorAll: Mock<() => Element[]> = vi.fn((): Element[] => [
+				createFakeElement(),
+				createFakeElement()
+			]);
+
+			vi.stubGlobal("document", {
+				querySelectorAll
+			});
+
+			const selection: ElementSelection = playable.element(".box");
+
+			selection.at(1, { opacity: 0 }).at(2, { opacity: 1 }).at(3, { opacity: 0 });
+
+			expect(querySelectorAll).toHaveBeenCalledTimes(1);
+			expect(querySelectorAll).toHaveBeenCalledWith(".box");
+			expect(playable.duration).toBe(3);
+		});
+
+		it("does not extend the duration for unmatched selectors", (): void => {
+			const playable: Playable = new Playable();
+
+			vi.stubGlobal("document", {
+				querySelectorAll: (): Element[] => []
+			});
+
+			const warning: MockInstance<typeof console.warn> = vi
+				.spyOn(console, "warn")
+				.mockImplementation((): void => {});
+
+			try {
+				playable.element(".missing").at(10, { opacity: 1 });
+
+				expect(playable.duration).toBe(0);
+				expect(warning).toHaveBeenCalledTimes(1);
+			} finally {
+				warning.mockRestore();
+			}
+		});
+
+		it("does not extend the duration for empty declarations", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(10, {});
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves a greater existing timeline duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(10);
+			playable.element(createFakeElement()).at(5, { opacity: 0 });
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("preserves a greater visual duration when registering timeline actions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(10, { opacity: 0 });
+			playable.at(5, (): void => {});
+
+			expect(playable.duration).toBe(10);
+		});
+
+		it("notifies duration changes only when the calculated duration changes", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+			const durations: number[] = [];
+
+			playable.on("durationChange", (duration): void => {
+				durations.push(duration);
+			});
+
+			selection.at(5, { opacity: 0 }).at(2, { opacity: 1 }).at(5, { left: 200 }).at(10, { opacity: 0 });
+
+			expect(durations).toEqual([5, 10]);
+		});
+
+		it("propagates visual duration changes through scheduled child playback", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			child.element(createFakeElement()).at(5, { opacity: 0 });
+
+			expect(child.duration).toBe(5);
+			expect(parent.duration).toBe(7);
+		});
+
+		it("preserves parent visual duration during child duration updates", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createFakeElement()).at(10, { opacity: 0 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			const selection: ElementSelection = child.element(createFakeElement());
+
+			selection.at(12, { opacity: 1 });
+
+			expect(parent.duration).toBe(14);
+
+			child.clearAt(12);
+
+			expect(parent.duration).toBe(10);
+		});
+
+		it("preserves visual duration when removing a scheduled child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createFakeElement()).at(5, { opacity: 0 });
+			child.element(createFakeElement()).at(10, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			expect(parent.duration).toBe(12);
+
+			parent.removeChild(child);
+
+			expect(parent.duration).toBe(5);
+		});
+
+		it("removes visual declarations at the specified temporal position", (): void => {
+			const playable: Playable = new Playable();
+
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			selection.at(2, { opacity: 0 }).at(8, { opacity: 1 });
+
+			playable.element(createFakeElement()).at(4, { left: 100 });
+
+			playable.clearAt(8);
+
+			expect(playable.duration).toBe(4);
+
+			playable.clearAt(4);
+
+			expect(playable.duration).toBe(2);
+
+			playable.clearAt(2);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves the visual duration when clearing an earlier position", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(2, { opacity: 0 }).at(5, { opacity: 1 });
+
+			playable.clearAt(2);
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("preserves visual keyframes when clearing only markers", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(5, { opacity: 0 });
+			playable.at(5);
+
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+
+			playable.clearAt(5);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("clears visual declarations together with timeline actions", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(5, { opacity: 0 });
+			playable.at(5, (): void => {});
+
+			playable.clearAtMillis(5000);
+
+			expect(playable.duration).toBe(0);
+		});
+
+		it("clears visual declarations without retaining their duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(10, { opacity: 0 });
+
+			playable.clear();
+
+			expect(playable.duration).toBe(0);
+			expect(playable.playbackDuration).toBe(0);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("preserves parent visual duration when clearing a child", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			parent.element(createFakeElement()).at(5, { opacity: 0 });
+			child.element(createFakeElement()).at(10, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(2).play(child);
+
+			expect(parent.duration).toBe(12);
+
+			child.clear();
+
+			expect(child.duration).toBe(0);
+			expect(parent.duration).toBe(5);
+		});
+
+		it("allows new visual declarations after clearing the playable", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.element(createFakeElement()).at(10, { opacity: 0 });
+
+			playable.clear();
+
+			playable.element(createFakeElement()).at(2, { opacity: 1 });
+
+			expect(playable.duration).toBe(2);
+		});
+
+		it("allows existing element selections to be reused after clearing", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			selection.at(10, { opacity: 0 });
+
+			playable.clear();
+
+			selection.at(3, { opacity: 1 });
+
+			expect(playable.duration).toBe(3);
+		});
+
+		it("prepares initial visual declarations immediately", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createFakeElement();
+
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			const selection: ElementSelection = playable.element(element);
+
+			selection.at(0, { opacity: 0 });
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(nativeAnimation.currentTime).toBe(0);
+
+			selection.at(2, { opacity: 1 });
+			selection.at(4, { opacity: 0 });
+
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.clear();
+		});
+
+		it("defers visual preparation until an explicit positioning operation", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createFakeElement();
+
+			const animate: MockInstance<Element["animate"]> = vi.spyOn(element, "animate");
+
+			playable.element(element).at(5, { opacity: 0 });
+
+			expect(animate).not.toHaveBeenCalled();
+
+			playable.seek(2);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.seek(3);
+
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.clear();
+		});
+
+		it("prepares visual effects before starting the playback clock", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const states: PlaybackState[] = [];
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockImplementation((): Animation => {
+					states.push(playable.state);
+
+					return nativeAnimation;
+				});
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				expect(animate).not.toHaveBeenCalled();
+
+				playable.play();
+
+				expect(animate).toHaveBeenCalledTimes(1);
+				expect(states).toEqual([PlaybackState.Stopped]);
+				expect(playable.state).toBe(PlaybackState.Playing);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("positions native effects during seek, pause, finish and stop", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				playable.play();
+
+				advance(environment, 1000);
+
+				playable.pause();
+
+				expect(nativeAnimation.currentTime).toBe(1000);
+
+				playable.seek(2);
+
+				expect(nativeAnimation.currentTime).toBe(2000);
+
+				playable.finish();
+
+				expect(nativeAnimation.currentTime).toBe(5000);
+
+				playable.stop();
+
+				expect(nativeAnimation.currentTime).toBe(0);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("rebuilds only the affected visual animation when modifying declarations", (): void => {
+			const playable: Playable = new Playable();
+
+			const first: Element = createFakeElement();
+			const second: Element = createFakeElement();
+
+			const firstAnimate: MockInstance<Element["animate"]> = vi.spyOn(first, "animate");
+
+			const secondAnimate: MockInstance<Element["animate"]> = vi.spyOn(second, "animate");
+
+			const selection: ElementSelection = playable.element(first);
+
+			selection.at(2, { opacity: 0 });
+			playable.element(second).at(2, { left: 100 });
+
+			playable.seek(1);
+
+			expect(firstAnimate).toHaveBeenCalledTimes(1);
+			expect(secondAnimate).toHaveBeenCalledTimes(1);
+
+			selection.at(1, { opacity: 0.5 });
+
+			expect(firstAnimate).toHaveBeenCalledTimes(2);
+			expect(secondAnimate).toHaveBeenCalledTimes(1);
+
+			playable.clearAt(1);
+
+			expect(firstAnimate).toHaveBeenCalledTimes(3);
+			expect(secondAnimate).toHaveBeenCalledTimes(1);
+
+			playable.clearAt(10);
+
+			expect(firstAnimate).toHaveBeenCalledTimes(3);
+			expect(secondAnimate).toHaveBeenCalledTimes(1);
+
+			playable.clear();
+		});
+
+		it("reconstructs visual effects before notifying duration changes", (): void => {
+			const playable: Playable = new Playable();
+			const element: Element = createFakeElement();
+
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			playable.at(5);
+			playable.seek(2);
+
+			const positions: (typeof nativeAnimation.currentTime)[] = [];
+
+			playable.on("durationChange", (): void => {
+				positions.push(nativeAnimation.currentTime);
+			});
+
+			playable.element(element).at(10, { opacity: 0 });
+
+			expect(positions).toEqual([2000]);
+			expect(playable.duration).toBe(10);
+
+			playable.clear();
+		});
+
+		it("positions visual effects when reconstructing scheduled child playback", (): void => {
+			const parent: Playable = new Playable();
+			const child: Playable = new Playable();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			child.element(element).at(5, { opacity: 0 });
+
+			parent.addChild(child);
+			parent.at(1).play(child);
+
+			parent.seek(3);
+
+			expect(child.currentTime).toBe(2);
+			expect(nativeAnimation.currentTime).toBe(2000);
+
+			parent.clear();
+		});
+
+		it("starts, pauses and resumes native playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				playable.play();
+
+				expect(play).toHaveBeenCalledTimes(1);
+				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(nativeAnimation.currentTime).toBe(0);
+
+				advance(environment, 1000);
+
+				playable.pause();
+
+				expect(nativeAnimation.currentTime).toBe(1000);
+
+				playable.play();
+
+				expect(play).toHaveBeenCalledTimes(2);
+				expect(nativeAnimation.currentTime).toBe(1000);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("changes native playback direction without rebuilding effects", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				playable.play();
+
+				advance(environment, 2000);
+
+				playable.reverse();
+
+				expect(nativeAnimation.playbackRate).toBe(-1);
+				expect(nativeAnimation.currentTime).toBe(2000);
+
+				playable.play();
+
+				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(nativeAnimation.currentTime).toBe(2000);
+				expect(animate).toHaveBeenCalledTimes(1);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("continues native playback after seeking while playing", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				playable.play();
+				playable.seek(3);
+
+				expect(play).toHaveBeenCalledTimes(2);
+				expect(nativeAnimation.currentTime).toBe(3000);
+				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(playable.state).toBe(PlaybackState.Playing);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("does not restart native animations when playback is already active", (): void => {
+			const { playable }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			try {
+				playable.element(element).at(5, { opacity: 0 });
+
+				playable.play();
+				playable.play();
+
+				expect(play).toHaveBeenCalledTimes(1);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("preserves native playback when modifying visual declarations during playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+
+			const original: Animation = createFakeAnimation();
+			const replacement: Animation = createFakeAnimation();
+
+			const play: MockInstance<Animation["play"]> = vi.spyOn(replacement, "play");
+
+			vi.spyOn(element, "animate").mockReturnValueOnce(original).mockReturnValueOnce(replacement);
+
+			try {
+				const selection: ElementSelection = playable.element(element);
+
+				selection.at(5, { opacity: 0 });
+
+				playable.play();
+
+				advance(environment, 1000);
+
+				selection.at(3, { opacity: 1 });
+
+				expect(replacement.currentTime).toBe(1000);
+				expect(replacement.playbackRate).toBe(1);
+				expect(play).toHaveBeenCalledTimes(1);
+				expect(playable.state).toBe(PlaybackState.Playing);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("uses the logical timeline position when rebuilding effects from a trigger", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext();
+
+			const element: Element = createFakeElement();
+
+			const original: Animation = createFakeAnimation();
+			const replacement: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValueOnce(original).mockReturnValueOnce(replacement);
+
+			try {
+				const selection: ElementSelection = playable.element(element);
+
+				selection.at(5, { opacity: 0 });
+
+				playable.at(1, (): void => {
+					selection.at(3, { opacity: 1 });
+				});
+
+				playable.play();
+
+				advance(environment, 2000);
+
+				expect(replacement.currentTime).toBe(1000);
+				expect(replacement.playbackRate).toBe(1);
+				expect(playable.state).toBe(PlaybackState.Playing);
+			} finally {
+				playable.clear();
+			}
+		});
+
+		it("synchronizes native playback with inherited pause and resume", (): void => {
+			const context: PlayableTestContext = createContext();
+
+			const parent: Playable = context.playable;
+			const child: Playable = new Playable({
+				scheduler: context.scheduler,
+				timeSource: context.environment.timeSource
+			});
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			try {
+				child.element(element).at(5, { opacity: 0 });
+
+				parent.addChild(child);
+
+				child.play();
+
+				expect(child.state).toBe(PlaybackState.Paused);
+				expect(play).not.toHaveBeenCalled();
+
+				parent.play();
+
+				expect(child.state).toBe(PlaybackState.Playing);
+				expect(play).toHaveBeenCalledTimes(1);
+
+				advance(context.environment, 1000);
+
+				parent.pause();
+
+				expect(child.state).toBe(PlaybackState.Paused);
+				expect(nativeAnimation.currentTime).toBe(1000);
+
+				parent.play();
+
+				expect(child.state).toBe(PlaybackState.Playing);
+				expect(play).toHaveBeenCalledTimes(2);
+				expect(nativeAnimation.currentTime).toBe(1000);
+			} finally {
+				parent.clear();
+			}
+		});
+
+		it("synchronizes native animations across normal playback iterations", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 3 });
+
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(play).toHaveBeenCalledTimes(1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(play).toHaveBeenCalledTimes(3);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(play).toHaveBeenCalledTimes(3);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("synchronizes native animations across reverse playback iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 2, mode: "reverse" });
+
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+		});
+
+		it("alternates native animation direction during ping-pong playback", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop({ iterations: 3, mode: "pingPong" });
+
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 2000);
+
+			expect(playable.currentTime).toBe(0);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+
+			advance(environment, 2000);
+
+			expect(playable.state).toBe(PlaybackState.Finished);
+			expect(animation.currentTime).toBe(2000);
+		});
+
+		it("compensates for delayed evaluation across native animation iterations", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.loop();
+
+			const before: number = performance.now();
+
+			advance(environment, 5500);
+
+			const after: number = performance.now();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.currentTime).toBe(1.5);
+			expect(play).toHaveBeenCalledTimes(3);
+			expect(animation.currentTime).toBe(0);
+			expect(Number(animation.startTime)).toBeGreaterThanOrEqual(before - 1500);
+			expect(Number(animation.startTime)).toBeLessThanOrEqual(after - 1500);
+
+			playable.stop();
+		});
+
+		it("synchronizes native animations before executing iteration entry triggers", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+
+			const positions: number[] = [];
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.at(0, (): void => {
+				positions.push(Number(animation.currentTime));
+			});
+
+			positions.length = 0;
+
+			playable.at(1, (): void => {
+				expect(play).toHaveBeenCalledTimes(1);
+			});
+
+			playable.loop({ iterations: 2 });
+
+			advance(environment, 2000);
+
+			expect(positions).toEqual([0]);
+			expect(play).toHaveBeenCalledTimes(2);
+
+			playable.stop();
+		});
+
+		it("synchronizes native animations when traversing child iterations backwards", (): void => {
+			const { playable: parent, environment, scheduler }: PlayableTestContext = createContext(10);
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			child.element(element).at(2, { opacity: 1 });
+
+			parent.addChild(child);
+			parent.at(1).loop(child, { iterations: 3 });
+
+			parent.seek(5.5);
+			parent.reverse();
+
+			expect(child.currentTime).toBe(0.5);
+			expect(animation.playbackRate).toBe(-1);
+
+			advance(environment, 500);
+
+			expect(child.currentTime).toBe(2);
+			expect(animation.currentTime).toBe(2000);
+			expect(animation.playbackRate).toBe(-1);
+
+			parent.stop();
+		});
+
+		it("does not schedule iteration boundaries for exclusively initial visual declarations", (): void => {
+			const { playable, scheduler }: PlayableTestContext = createContext(2);
+
+			const element: Element = createFakeElement();
+
+			playable.element(element).at(0, { opacity: 1 });
+
+			playable.loop();
+
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(scheduler.size).toBe(0);
+
+			playable.stop();
+		});
+
+		it("restores native effects without removing visual declarations", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.restore();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(2);
+			expect(scheduler.size).toBe(0);
+			expect(cancel).toHaveBeenCalledTimes(1);
+
+			playable.play();
+
+			expect(animate).toHaveBeenCalledTimes(2);
+			expect(playable.state).toBe(PlaybackState.Playing);
+			expect(playable.duration).toBe(2);
+
+			playable.stop();
+		});
+
+		it("reconstructs the initial visual state when stopping after restoration", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi
+				.spyOn(element, "animate")
+				.mockReturnValue(nativeAnimation);
+
+			playable.element(element).at(0, { opacity: 0 });
+
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.restore();
+
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(animate).toHaveBeenCalledTimes(1);
+
+			playable.stop();
+
+			expect(animate).toHaveBeenCalledTimes(2);
+			expect(nativeAnimation.currentTime).toBe(0);
+		});
+
+		it("preserves timeline triggers and event subscriptions without executing initial triggers during restoration", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(2);
+
+			let initialTriggers: number = 0;
+			let scheduledTriggers: number = 0;
+			let stopEvents: number = 0;
+
+			playable.at(0, (): void => {
+				initialTriggers++;
+			});
+
+			playable.at(1, (): void => {
+				scheduledTriggers++;
+			});
+
+			playable.on("stop", (): void => {
+				stopEvents++;
+			});
+
+			playable.play();
+			advance(environment, 1000);
+
+			playable.restore();
+
+			expect(initialTriggers).toBe(1);
+			expect(scheduledTriggers).toBe(1);
+			expect(stopEvents).toBe(1);
+
+			playable.play();
+			advance(environment, 1000);
+
+			expect(initialTriggers).toBe(1);
+			expect(scheduledTriggers).toBe(2);
+
+			playable.restore();
+
+			expect(stopEvents).toBe(2);
+		});
+
+		it("restores independent descendants without removing hierarchy relationships", (): void => {
+			const { playable: parent, environment, scheduler }: PlayableTestContext = createContext(10);
+
+			const child: Playable = new Playable({
+				scheduler,
+				timeSource: environment.timeSource
+			});
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			child.element(element).at(2, { opacity: 1 });
+
+			parent.addChild(child);
+
+			parent.play();
+			child.loop({ independent: true });
+
+			advance(environment, 1000);
+
+			parent.restore();
+
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(child.currentTime).toBe(0);
+			expect(child.duration).toBe(2);
+			expect(child.parent).toBe(parent);
+			expect(parent.children).toEqual([child]);
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("restores native effects only once when restoration is repeated", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(nativeAnimation, "cancel");
+
+			playable.element(element).at(0, { opacity: 0 });
+
+			playable.restore();
+			playable.restore();
+
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+		});
+
+		it("preserves the current visual position when clearing an active playable", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+			const cancel: MockInstance<Animation["cancel"]> = vi.spyOn(animation, "cancel");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+
+			advance(environment, 1250);
+
+			playable.clear();
+
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(cancel).toHaveBeenCalledTimes(1);
+			expect(animation.currentTime).toBe(1250);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.currentTime).toBe(0);
+			expect(playable.duration).toBe(0);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("does not prepare unused native animations during cleanup", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+
+			const animate: MockInstance<Element["animate"]> = vi.spyOn(element, "animate");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.clear();
+
+			expect(animate).not.toHaveBeenCalled();
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves the logical timeline position when clearing from a delayed trigger", (): void => {
+			const { playable, environment, scheduler }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			playable.element(element).at(4, { opacity: 1 });
+
+			playable.at(1, (): void => {
+				playable.clear();
+			});
+
+			playable.play();
+
+			advance(environment, 2000);
+
+			expect(animation.currentTime).toBe(1000);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(playable.state).toBe(PlaybackState.Stopped);
+			expect(playable.duration).toBe(0);
+			expect(scheduler.size).toBe(0);
+		});
+
+		it("does not reconstruct released native effects when clearing a restored playable", (): void => {
+			const { playable }: PlayableTestContext = createContext(0);
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			const animate: MockInstance<Element["animate"]> = vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			playable.element(element).at(2, { opacity: 1 });
+
+			playable.play();
+			playable.restore();
+			playable.clear();
+
+			expect(animate).toHaveBeenCalledTimes(1);
+			expect(commit).not.toHaveBeenCalled();
+			expect(playable.duration).toBe(0);
+		});
+
+		it("preserves child visual state using its own scheduler during cascading cleanup", (): void => {
+			const parentContext: PlayableTestContext = createContext(10);
+			const childContext: PlayableTestContext = createContext(0);
+
+			const parent: Playable = parentContext.playable;
+			const child: Playable = childContext.playable;
+
+			const element: Element = createFakeElement();
+			const animation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(animation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi.spyOn(animation, "commitStyles");
+
+			child.element(element).at(4, { opacity: 1 });
+
+			parent.addChild(child);
+
+			parent.play();
+			child.play({ independent: true });
+
+			advance(parentContext.environment, 500);
+			advance(childContext.environment, 1500);
+
+			parent.clear();
+
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(animation.currentTime).toBe(1500);
+			expect(parent.state).toBe(PlaybackState.Stopped);
+			expect(child.state).toBe(PlaybackState.Stopped);
+			expect(parentContext.scheduler.size).toBe(0);
+			expect(childContext.scheduler.size).toBe(0);
+		});
+	});
+
+	describe("atEnd", (): void => {
+		it("references the initial position of an empty playable", (): void => {
+			const playable: Playable = new Playable();
+
+			let executions: number = 0;
+
+			playable.atEnd().call((): void => {
+				executions++;
+			});
+
+			expect(playable.duration).toBe(0);
+			expect(executions).toBe(1);
+		});
+
+		it("preserves the referenced duration after extending the timeline", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(5);
+
+			const point: TimelinePoint = playable.atEnd();
+
+			playable.at(10);
+
+			point.call((): void => {});
+
+			playable.clearAt(10);
+			playable.clearAt(5, { markersOnly: true });
+
+			expect(playable.duration).toBe(5);
+		});
+
+		it("supports sequential child playback using the calculated duration", (): void => {
+			const parent: Playable = new Playable();
+			const first: Playable = new Playable();
+			const second: Playable = new Playable();
+
+			first.at(10);
+			second.at(4);
+
+			parent.addChild(first);
+			parent.addChild(second);
+
+			parent.at(0).play(first);
+			parent.at(4).pause(first);
+			parent.at(6).play(first);
+
+			expect(parent.duration).toBe(12);
+
+			parent.atEnd().play(second);
+
+			expect(parent.duration).toBe(16);
 		});
 	});
 });

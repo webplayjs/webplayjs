@@ -1,5 +1,9 @@
 import { ChildPlaybackTrack } from "@/core/ChildPlaybackTrack";
 import { Clock } from "@/core/Clock";
+import type { ElementAnimation } from "@/core/ElementAnimation";
+import { ElementRegistry } from "@/core/ElementRegistry";
+import { ElementSelection } from "@/core/ElementSelection";
+import { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
 import { EventEmitter } from "@/core/EventEmitter";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
@@ -9,11 +13,13 @@ import { TimelinePoint } from "@/core/TimelinePoint";
 import { TimelineTraversal } from "@/core/TimelineTraversal";
 import { PlaybackState } from "@/enums/PlaybackState";
 import { TimelineActionType } from "@/enums/TimelineActionType";
-import { TimelineChildOperation } from "@/enums/TimelineChildOperation";
+import { TimelinePlaybackOperation } from "@/enums/TimelinePlaybackOperation";
 import type { ChildPlaybackResolution } from "@/interfaces/ChildPlaybackResolution";
 import type { ChildPlaybackState } from "@/interfaces/ChildPlaybackState";
 import type { ClearAtOptions } from "@/interfaces/ClearAtOptions";
 import type { ClearOptions } from "@/interfaces/ClearOptions";
+import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
+import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { LoopOptions } from "@/interfaces/LoopOptions";
 import type { PlayableDurationUpdate } from "@/interfaces/PlayableDurationUpdate";
 import type { PlayableEvents } from "@/interfaces/PlayableEvents";
@@ -28,15 +34,20 @@ import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineRegistrationPosition } from "@/interfaces/TimelineRegistrationPosition";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
+import type { CSSProperties } from "@/types/CSSProperties";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
+import type { NormalizedCSSValue } from "@/types/NormalizedCSSValue";
 import type { TimelineAction } from "@/types/TimelineAction";
+import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
-import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelineElementSelector } from "@/types/TimelineElementSelector";
+import type { TimelinePlaybackCommand } from "@/types/TimelinePlaybackCommand";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
+import { normalizeCSSProperties } from "@/utils/cssNormalization";
 import {
 	getPlaybackDuration,
 	getPlaybackElapsedTime,
@@ -55,6 +66,7 @@ const DEFAULT_LOOP_ITERATIONS: number = Infinity;
 const FIRST_ITERATION: number = 0;
 const ITERATION_INCREMENT: number = 1;
 const EMPTY_SIZE: number = 0;
+const DEFAULT_EASING: string = "linear";
 
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
@@ -190,11 +202,25 @@ export class Playable {
 	 * Independent playback belonging to the same instruction is preserved.
 	 * When all is enabled, every descendant is stopped without reconstruction.
 	 * Initial triggers are executed for playables that transition to the stopped state.
+	 * Scheduled local playback instructions are not executed during this operation.
 	 *
 	 * @param options - The scope of the stop operation.
 	 */
 	public stop(options: PlaybackScopeOptions = {}): void {
 		this.stopAt(options.all ?? false, this.operationTimestamp);
+	}
+
+	/**
+	 * Stops playback and restores the underlying visual state of registered elements.
+	 *
+	 * All descendants are restored, including independently playing descendants.
+	 * Native animation effects are released without removing visual declarations,
+	 * timeline actions, child relationships or event subscriptions.
+	 *
+	 * Initial timeline triggers are not executed during restoration.
+	 */
+	public restore(): void {
+		this.stopAt(true, this.operationTimestamp, true);
 	}
 
 	/**
@@ -244,6 +270,23 @@ export class Playable {
 	}
 
 	/**
+	 * Creates a visual animation reference for a DOM element or CSS selector.
+	 *
+	 * Selectors are resolved when the selection is created. Subsequent
+	 * declarations operate on the resolved elements.
+	 *
+	 * @param target - A DOM element or CSS selector.
+	 * @param options - The default interpolation options for the selection.
+	 * @returns A reference for registering visual keyframes.
+	 * @throws {TypeError} If the target is neither an element nor a selector.
+	 * @throws {DOMException} If the selector syntax is invalid.
+	 * @throws {Error} If selector resolution requires an unavailable document.
+	 */
+	public element(target: Element | string, options: ElementAnimationOptions = {}): ElementSelection {
+		return this.createElementSelection(this.selectElements(target), options);
+	}
+
+	/**
 	 * Registers a temporal position within the playable.
 	 *
 	 * Numeric values are expressed in seconds.
@@ -270,33 +313,24 @@ export class Playable {
 	 */
 	public atMillis(time: number, callback?: TimelineCallback): TimelinePoint {
 		const milliseconds: number = normalizeMillis(time);
-
-		let markerId: number | null =
-			callback === undefined
-				? this.registerTimelineAction(milliseconds, {
-						type: TimelineActionType.Marker
-					})
-				: null;
-
-		const point: TimelinePoint = new TimelinePoint(this, (action: TimelineAction): void => {
-			const id: number = this.registerTimelineAction(milliseconds, action, markerId);
-
-			markerId = null;
-
-			if (
-				milliseconds === INITIAL_TIME &&
-				this.playbackState === PlaybackState.Stopped &&
-				!this.actionExecutor.isExecuting
-			) {
-				this.actionExecutor.execute(id, this);
-			}
-		});
+		const point: TimelinePoint = this.createTimelinePoint(milliseconds, callback === undefined);
 
 		if (callback !== undefined) {
 			point.call(callback);
 		}
 
 		return point;
+	}
+
+	/**
+	 * Registers a temporal marker at the current calculated duration.
+	 *
+	 * The resulting reference remains unchanged if the duration changes later.
+	 *
+	 * @returns A new temporal reference at the end of the timeline.
+	 */
+	public atEnd(): TimelinePoint {
+		return this.at(this.duration);
 	}
 
 	/**
@@ -347,15 +381,40 @@ export class Playable {
 			);
 		}
 
+		const elementDuration: number = markersOnly
+			? this.elementDurationTime
+			: this.getElementDurationExcluding(milliseconds);
+
 		const updates: PlayableDurationUpdate[] = Playable.prepareDurationUpdates(
 			this,
 			this.timeline.getDurationExcluding(identifiers),
-			tracks
+			tracks,
+			elementDuration
 		);
 
 		this.timeline.clearAt(milliseconds, markersOnly);
 
-		Playable.applyDurationUpdates(updates, this);
+		const animations: ElementAnimation[] = [];
+
+		if (!markersOnly && this.elementRegistry !== null) {
+			for (const animation of this.elementRegistry.animations) {
+				if (animation.clearAt(milliseconds)) {
+					animations.push(animation);
+				}
+			}
+
+			this.elementDurationTime = elementDuration;
+		}
+
+		Playable.applyDurationUpdates(
+			updates,
+			this,
+			animations.length === EMPTY_SIZE
+				? undefined
+				: (): void => {
+						this.synchronizeCurrentElementAnimations(undefined, animations);
+					}
+		);
 	}
 
 	/**
@@ -508,7 +567,13 @@ export class Playable {
 	private readonly scheduler: Scheduler;
 	private readonly events: EventEmitter<PlayableEvents> = new EventEmitter<PlayableEvents>();
 	private readonly timeline: Timeline = new Timeline();
-	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(this.timeline);
+	private readonly actionExecutor: TimelineActionExecutor = new TimelineActionExecutor(
+		this.timeline,
+		undefined,
+		(command: TimelinePlaybackCommand): void => {
+			this.executePlaybackCommand(command, this.operationTimestamp);
+		}
+	);
 	private readonly traversal: TimelineTraversal = new TimelineTraversal(this.timeline);
 	private readonly childTracks: Map<Playable, ChildPlaybackTrack> = new Map();
 	private readonly childPlayables: Set<Playable> = new Set<Playable>();
@@ -530,6 +595,7 @@ export class Playable {
 	private notifiedDurationTime: number = INITIAL_TIME;
 	private notifiedPlaybackDurationTime: number = INITIAL_TIME;
 	private childTrackEndTime: number = INITIAL_TIME;
+	private elementDurationTime: number = INITIAL_TIME;
 
 	private traversedPosition: PlaybackPosition = {
 		position: INITIAL_TIME,
@@ -545,6 +611,7 @@ export class Playable {
 	private activeVisitTimestamp: number | null = null;
 	private pendingInitialChildCommandsOnly: boolean = false;
 	private initialStatePrepared: boolean = false;
+	private elementRegistry: ElementRegistry | null = null;
 
 	private positionSnapshot: PlaybackPosition | null = null;
 
@@ -554,6 +621,14 @@ export class Playable {
 	private notificationGeneration: symbol = Symbol();
 	private reverseBoundaries: readonly (readonly [number, readonly Playable[]])[] | null = null;
 	private pendingReverseBoundary: boolean = false;
+
+	private get animationRegistry(): ElementRegistry {
+		if (this.elementRegistry === null) {
+			this.elementRegistry = new ElementRegistry();
+		}
+
+		return this.elementRegistry;
+	}
 
 	private get positionMillis(): number {
 		return this.playbackPosition.position;
@@ -722,6 +797,10 @@ export class Playable {
 
 		this.reconcilePlayback(transitions, this.hasInheritedForcedPause, playbackTimestamp);
 
+		if (wasPlaying) {
+			this.synchronizeCurrentElementAnimations(playbackTimestamp);
+		}
+
 		Playable.emitPlaybackTransitions(transitions, reconstructionNotifications);
 
 		this.notifyDurationChange();
@@ -774,6 +853,8 @@ export class Playable {
 
 			this.playbackIntent = PlaybackState.Finished;
 			this.playbackState = PlaybackState.Finished;
+
+			this.synchronizeElementAnimations(finalPosition, sourceTimestamp);
 
 			notifications.push(this.createPlaybackNotification("finish"));
 		}
@@ -1007,6 +1088,8 @@ export class Playable {
 			}
 		}
 
+		this.synchronizeElementAnimations(state.position, timestamp);
+
 		if (
 			stopContext !== undefined &&
 			state.state === PlaybackState.Stopped &&
@@ -1096,20 +1179,27 @@ export class Playable {
 		this.update(undefined, sourceTimestamp);
 	}
 
-	private stopAt(all: boolean, timestamp?: number): void {
+	private stopAt(all: boolean, timestamp?: number, restore: boolean = false): void {
 		const sourceTimestamp: number = timestamp ?? this.scheduler.currentTime;
 
 		const context: StopPlaybackContext = {
 			transitions: [],
 			notifications: [],
-			reconstructed: false
+			reconstructed: false,
+			restore
 		};
 
 		this.stopPlayback(context, all, sourceTimestamp);
 
-		const executions: (() => void)[] = context.transitions.map((transition): (() => void) =>
-			transition.playable.createPointExecution(transition.playable.traversedPosition, transition.timestamp)
-		);
+		const executions: (() => void)[] = restore
+			? []
+			: context.transitions.map((transition): (() => void) =>
+					transition.playable.createPointExecution(
+						transition.playable.traversedPosition,
+						transition.timestamp,
+						true
+					)
+				);
 
 		const reconciliations: PlaybackTransition[] = [];
 
@@ -1167,7 +1257,11 @@ export class Playable {
 		}
 	}
 
-	private static applyDurationUpdates(updates: readonly PlayableDurationUpdate[], timelineOwner?: Playable): void {
+	private static applyDurationUpdates(
+		updates: readonly PlayableDurationUpdate[],
+		timelineOwner?: Playable,
+		beforeNotifications?: () => void
+	): void {
 		const notifications: (() => void)[] = [];
 
 		for (const update of updates) {
@@ -1198,7 +1292,11 @@ export class Playable {
 			timelineOwner?.refreshDeadline();
 		}
 
-		Playable.dispatchPlaybackNotifications(notifications);
+		try {
+			beforeNotifications?.();
+		} finally {
+			Playable.dispatchPlaybackNotifications(notifications);
+		}
 	}
 
 	private notifyDurationChange(): void {
@@ -1217,6 +1315,138 @@ export class Playable {
 		this.notifiedPlaybackDurationTime = this.playbackDurationTime;
 
 		return this.createPlaybackNotification("durationChange", this.duration, this.playbackDuration);
+	}
+
+	private selectElements(target: Element | string): readonly Element[] {
+		return this.animationRegistry.register(target).map((animation): Element => animation.element);
+	}
+
+	private createElementSelection(elements: readonly Element[], options: ElementAnimationOptions): ElementSelection {
+		const easing: string = options.easing ?? DEFAULT_EASING;
+
+		const selection: ElementSelection = new ElementSelection(
+			this,
+			(
+				time: number,
+				value: CSSProperties | TimelineCallback | undefined,
+				keyframeOptions: ElementAnimationOptions
+			): ElementTimelinePoint => {
+				const point: ElementTimelinePoint = this.createTimelinePoint(time, value === undefined, selection);
+
+				if (typeof value === "function") {
+					point.call(value);
+				} else if (value !== undefined) {
+					this.registerElementDeclaration(elements, time, value, keyframeOptions.easing ?? easing);
+				}
+
+				return point;
+			}
+		);
+
+		return selection;
+	}
+
+	private synchronizeElementAnimations(
+		position: PlaybackPosition,
+		timestamp: number,
+		animations?: readonly ElementAnimation[]
+	): void {
+		const targets: readonly ElementAnimation[] | undefined = animations ?? this.elementRegistry?.animations;
+
+		if (targets === undefined) {
+			return;
+		}
+
+		const milliseconds: number = Math.min(position.position, this.durationTime);
+
+		if (this.playbackState !== PlaybackState.Playing) {
+			for (const animation of targets) {
+				animation.pauseAt(milliseconds);
+			}
+
+			return;
+		}
+
+		const reversed: boolean = position.isReversed !== this.clock.isBackward;
+		const nativeTimestamp: number = performance.now() + (timestamp - this.scheduler.currentTime);
+
+		for (const animation of targets) {
+			animation.playAt(milliseconds, nativeTimestamp, reversed);
+		}
+	}
+
+	private synchronizeCurrentElementAnimations(timestamp?: number, animations?: readonly ElementAnimation[]): void {
+		if (this.elementRegistry === null) {
+			return;
+		}
+
+		const sourceTimestamp: number = timestamp ?? this.operationTimestamp ?? this.scheduler.currentTime;
+
+		this.synchronizeElementAnimations(this.getPlaybackPositionAt(sourceTimestamp), sourceTimestamp, animations);
+	}
+
+	private registerElementKeyframe(
+		elements: readonly Element[],
+		keyframe: ElementKeyframe,
+		markerId: number | null = null
+	): boolean {
+		if (elements.length === EMPTY_SIZE) {
+			return false;
+		}
+
+		const duration: number = Math.max(this.elementDurationTime, keyframe.time);
+
+		const updates: PlayableDurationUpdate[] =
+			duration === this.elementDurationTime
+				? []
+				: Playable.prepareDurationUpdates(this, this.timeline.duration, new Map(), duration);
+
+		const animations: readonly ElementAnimation[] = this.animationRegistry.addKeyframe(elements, keyframe);
+
+		this.elementDurationTime = duration;
+
+		if (markerId !== null) {
+			this.timeline.remove(markerId);
+		}
+
+		const updateVisualState: boolean =
+			keyframe.time === INITIAL_TIME || this.playbackState !== PlaybackState.Stopped;
+
+		Playable.applyDurationUpdates(
+			updates,
+			undefined,
+			updateVisualState
+				? (): void => {
+						this.synchronizeCurrentElementAnimations(undefined, animations);
+					}
+				: undefined
+		);
+
+		return true;
+	}
+
+	private registerElementDeclaration(
+		elements: readonly Element[],
+		time: number,
+		properties: CSSProperties,
+		easing: string,
+		markerId: number | null = null
+	): boolean {
+		const normalized: ReadonlyMap<string, NormalizedCSSValue> = normalizeCSSProperties(properties);
+
+		if (normalized.size === EMPTY_SIZE) {
+			return false;
+		}
+
+		return this.registerElementKeyframe(
+			elements,
+			{
+				time,
+				properties: normalized,
+				easing
+			},
+			markerId
+		);
 	}
 
 	private registerTimelineAction(time: number, action: TimelineAction, markerId: number | null = null): number {
@@ -1274,6 +1504,56 @@ export class Playable {
 		Playable.applyDurationUpdates(updates, this);
 
 		return id;
+	}
+
+	private createTimelinePoint(
+		time: number,
+		registerMarker: boolean,
+		selection: ElementSelection
+	): ElementTimelinePoint;
+	private createTimelinePoint(time: number, registerMarker: boolean): TimelinePoint;
+	private createTimelinePoint(time: number, registerMarker: boolean, selection?: ElementSelection): TimelinePoint {
+		let markerId: number | null = registerMarker
+			? this.registerTimelineAction(time, {
+					type: TimelineActionType.Marker
+				})
+			: null;
+
+		const registerAction: TimelineActionRegistrar = (action: TimelineAction): void => {
+			const id: number = this.registerTimelineAction(time, action, markerId);
+
+			markerId = null;
+
+			if (
+				time === INITIAL_TIME &&
+				this.playbackState === PlaybackState.Stopped &&
+				!this.actionExecutor.isExecuting
+			) {
+				this.actionExecutor.execute(id, this);
+			}
+		};
+
+		const selectElement: TimelineElementSelector = (
+			target: Element | string,
+			properties: CSSProperties | undefined,
+			options: ElementAnimationOptions
+		): ElementTimelinePoint => {
+			const elements: readonly Element[] = this.selectElements(target);
+			const selected: ElementSelection = this.createElementSelection(elements, options);
+
+			if (
+				properties !== undefined &&
+				this.registerElementDeclaration(elements, time, properties, options.easing ?? DEFAULT_EASING, markerId)
+			) {
+				markerId = null;
+			}
+
+			return new ElementTimelinePoint(this, registerAction, selectElement, selected);
+		};
+
+		return selection === undefined
+			? new TimelinePoint(this, registerAction, selectElement)
+			: new ElementTimelinePoint(this, registerAction, selectElement, selection);
 	}
 
 	private update(elapsedTime?: number, timestamp?: number): void {
@@ -1387,7 +1667,7 @@ export class Playable {
 					registrationLimit,
 					backward,
 					getPreviousBoundary,
-					this.childTracks.size > EMPTY_SIZE
+					this.childTracks.size > EMPTY_SIZE || this.elementDurationTime > INITIAL_TIME
 				)) {
 					if (
 						!this.executeTimelineVisit(
@@ -1401,6 +1681,11 @@ export class Playable {
 						return false;
 					}
 				}
+			} else if (
+				this.elementDurationTime > INITIAL_TIME &&
+				targetPosition.iterationIndex !== this.traversedPosition.iterationIndex
+			) {
+				this.synchronizeElementAnimations(targetPosition, timestamp);
 			}
 
 			this.traversedPosition = targetPosition;
@@ -1453,10 +1738,12 @@ export class Playable {
 
 		this.playbackState = PlaybackState.Paused;
 
+		this.synchronizeCurrentElementAnimations(timestamp);
+
 		return true;
 	}
 
-	private seekPlayback(time: number, timestamp?: number): PlaybackPosition {
+	private seekPlayback(time: number, timestamp: number): PlaybackPosition {
 		const position: PlaybackPosition = resolveSeekPosition(
 			time,
 			this.durationTime,
@@ -1478,6 +1765,8 @@ export class Playable {
 			this.playbackState = this.playbackIntent;
 			this.initialStatePrepared = isInitial;
 		}
+
+		this.synchronizeElementAnimations(position, timestamp);
 
 		return position;
 	}
@@ -1502,13 +1791,27 @@ export class Playable {
 				this.pauseAllRequested = false;
 
 				if (this.playbackState !== PlaybackState.Playing) {
-					this.clock.start(timestamp);
+					let playbackTimestamp: number | undefined = timestamp;
+
+					if (this.elementRegistry !== null) {
+						const position: PlaybackPosition = this.getPlaybackPositionAt(timestamp);
+
+						for (const animation of this.elementRegistry.animations) {
+							animation.prepare(position.position);
+						}
+
+						playbackTimestamp ??= this.scheduler.currentTime;
+					}
+
+					this.clock.start(playbackTimestamp);
 					this.playbackState = PlaybackState.Playing;
+
+					this.synchronizeCurrentElementAnimations(playbackTimestamp);
 
 					transitions.push({
 						playable: this,
 						event: "play",
-						timestamp
+						timestamp: playbackTimestamp
 					});
 				}
 			} else if (this.pausePlayback(timestamp)) {
@@ -1518,6 +1821,8 @@ export class Playable {
 				});
 			} else {
 				this.playbackState = PlaybackState.Paused;
+
+				this.synchronizeCurrentElementAnimations(timestamp);
 			}
 		}
 
@@ -1587,6 +1892,7 @@ export class Playable {
 
 		this.positionSnapshot = position;
 		this.resetTraversal(position);
+		this.synchronizeElementAnimations(position, timestamp);
 
 		this.refreshDeadline();
 	}
@@ -1612,6 +1918,12 @@ export class Playable {
 			});
 
 			context.notifications.push(this.createPlaybackNotification("stop"));
+		} else if (!context.restore) {
+			this.synchronizeCurrentElementAnimations(timestamp);
+		}
+
+		if (context.restore) {
+			this.elementRegistry?.release();
 		}
 
 		this.stopChildrenAt(INITIAL_TIME, context, all, timestamp);
@@ -1644,7 +1956,13 @@ export class Playable {
 		}
 	}
 
-	private clearBranch(cascade: boolean, transitions: PlaybackTransition[]): void {
+	private clearBranch(
+		cascade: boolean,
+		transitions: PlaybackTransition[],
+		timestamp: number = this.operationTimestamp ?? this.scheduler.currentTime
+	): void {
+		this.elementRegistry?.clear(Math.min(this.getPlaybackPositionAt(timestamp).position, this.durationTime));
+
 		this.clock.stop();
 		this.clock.setBackward(false);
 		this.cancelUpdate();
@@ -1652,6 +1970,8 @@ export class Playable {
 		this.notificationGeneration = Symbol();
 		this.events.clear();
 		this.timeline.clear();
+		this.elementRegistry = null;
+		this.elementDurationTime = INITIAL_TIME;
 		this.childTracks.clear();
 		this.reverseBoundaries = null;
 		this.childTrackEndTime = INITIAL_TIME;
@@ -1683,7 +2003,10 @@ export class Playable {
 			child.parentInstructionId = null;
 
 			if (cascade) {
-				child.clearBranch(true, transitions);
+				const childTimestamp: number =
+					child.scheduler === this.scheduler ? timestamp : child.scheduler.currentTime;
+
+				child.clearBranch(true, transitions, childTimestamp);
 			} else {
 				child.restoreLocalDirection();
 				child.reconcilePlayback(transitions, false, child.operationTimestamp);
@@ -1746,9 +2069,7 @@ export class Playable {
 		const previousTimestamp: number | null = this.activeVisitTimestamp;
 
 		const entersIteration: boolean =
-			executeChildCommands &&
-			this.childTracks.size > EMPTY_SIZE &&
-			visit.position.iterationIndex !== this.traversedPosition.iterationIndex;
+			executeChildCommands && visit.position.iterationIndex !== this.traversedPosition.iterationIndex;
 
 		this.activeVisit = visit;
 		this.activeVisitTimestamp = timestamp;
@@ -1766,7 +2087,11 @@ export class Playable {
 				: undefined;
 
 		try {
-			if (entersIteration) {
+			if (entersIteration && this.elementDurationTime > INITIAL_TIME) {
+				this.synchronizeElementAnimations(visit.position, timestamp);
+			}
+
+			if (entersIteration && this.childTracks.size > EMPTY_SIZE) {
 				preservedChildren = this.reconstructIterationBoundary(visit.position, timestamp);
 
 				if (generation !== this.traversalGeneration) {
@@ -1805,15 +2130,52 @@ export class Playable {
 		}
 	}
 
-	private createPointExecution(position: PlaybackPosition, timestamp?: number): () => void {
+	private createPointExecution(
+		position: PlaybackPosition,
+		timestamp?: number,
+		triggersOnly: boolean = false
+	): () => void {
 		const generation: symbol = this.traversalGeneration;
 		const visit: TimelineVisit = this.createTimelineVisit(position);
 
+		const executionVisit: TimelineVisit = triggersOnly
+			? {
+					...visit,
+					entries: visit.entries.filter(
+						(entry: TimelineEntry): boolean => entry.action.type === TimelineActionType.Trigger
+					)
+				}
+			: visit;
+
 		return (): void => {
 			if (generation === this.traversalGeneration) {
-				this.executeTimelineVisit(visit, false, timestamp);
+				this.executeTimelineVisit(executionVisit, false, timestamp);
 			}
 		};
+	}
+
+	private getElementDurationExcluding(time: number): number {
+		if (this.elementRegistry === null || time !== this.elementDurationTime) {
+			return this.elementDurationTime;
+		}
+
+		let duration: number = INITIAL_TIME;
+
+		for (const animation of this.elementRegistry.animations) {
+			if (animation.duration !== time) {
+				duration = Math.max(duration, animation.duration);
+
+				continue;
+			}
+
+			for (const keyframe of animation.keyframes) {
+				if (keyframe.time !== time) {
+					duration = Math.max(duration, keyframe.time);
+				}
+			}
+		}
+
+		return duration;
 	}
 
 	private getProjectedChildTrackEndTime(changes: ReadonlyMap<Playable, ChildPlaybackTrack | null>): number {
@@ -1846,13 +2208,14 @@ export class Playable {
 	private static prepareDurationUpdates(
 		initialPlayable: Playable,
 		timelineDuration: number,
-		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>
+		tracks: ReadonlyMap<Playable, ChildPlaybackTrack | null>,
+		elementDuration: number = initialPlayable.elementDurationTime
 	): PlayableDurationUpdate[] {
 		const updates: PlayableDurationUpdate[] = [];
 
 		let playable: Playable = initialPlayable;
 
-		let localDuration: number = timelineDuration;
+		let localDuration: number = Math.max(timelineDuration, elementDuration);
 		let trackChanges: ReadonlyMap<Playable, ChildPlaybackTrack | null> = tracks;
 
 		while (true) {
@@ -1885,7 +2248,7 @@ export class Playable {
 			);
 
 			trackChanges = new Map([[playable, track]]);
-			localDuration = parent.timeline.duration;
+			localDuration = Math.max(parent.timeline.duration, parent.elementDurationTime);
 			playable = parent;
 		}
 
@@ -1957,7 +2320,8 @@ export class Playable {
 			return;
 		}
 
-		const visitIterationBoundary: boolean = this.childTracks.size > EMPTY_SIZE;
+		const visitIterationBoundary: boolean =
+			this.childTracks.size > EMPTY_SIZE || this.elementDurationTime > INITIAL_TIME;
 
 		let nextTime: number | null;
 
@@ -2059,59 +2423,47 @@ export class Playable {
 
 	private executeChildAction(action: TimelineChildAction, id: number, timestamp: number): void {
 		const child: Playable = action.child;
-		const command: TimelineChildCommand = action.command;
 		const childTimestamp: number | undefined = child.scheduler === this.scheduler ? timestamp : undefined;
 
 		child.parentInstructionId = id;
 
+		child.executePlaybackCommand(action.command, childTimestamp);
+	}
+
+	private executePlaybackCommand(command: TimelinePlaybackCommand, timestamp?: number): void {
 		switch (command.operation) {
-			case TimelineChildOperation.Play:
-				child.startPlayback(
-					NORMAL_MODE,
-					SINGLE_ITERATION,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Play:
+				this.startPlayback(NORMAL_MODE, SINGLE_ITERATION, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Reverse:
-				child.startPlayback(
-					REVERSE_MODE,
-					SINGLE_ITERATION,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Reverse:
+				this.startPlayback(REVERSE_MODE, SINGLE_ITERATION, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Loop:
-				child.startPlayback(
-					command.mode,
-					command.iterations,
-					{ independent: command.independent },
-					childTimestamp
-				);
+			case TimelinePlaybackOperation.Loop:
+				this.startPlayback(command.mode, command.iterations, { independent: command.independent }, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Pause:
-				child.pauseAt(command.all, childTimestamp);
+			case TimelinePlaybackOperation.Pause:
+				this.pauseAt(command.all, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Stop:
-				child.stopAt(command.all, childTimestamp);
+			case TimelinePlaybackOperation.Stop:
+				this.stopAt(command.all, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Seek:
-				child.seekAt(command.time, childTimestamp);
+			case TimelinePlaybackOperation.Seek:
+				this.seekAt(command.time, timestamp);
 
 				return;
 
-			case TimelineChildOperation.Finish:
-				child.finishPlayback(childTimestamp);
+			case TimelinePlaybackOperation.Finish:
+				this.finishPlayback(timestamp);
 
 				return;
 		}

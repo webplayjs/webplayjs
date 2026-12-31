@@ -13,4 +13,7 @@ export interface StopPlaybackContext {
 
 	/** Indicates whether scheduled child playback was reconstructed. */
 	reconstructed: boolean;
+
+	/** Whether native animation effects must be released during restoration. */
+	readonly restore: boolean;
 }
