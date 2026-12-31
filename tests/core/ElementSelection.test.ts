@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ElementSelection } from "@/core/ElementSelection";
+import type { ElementAnimation } from "@/core/ElementAnimation";
+import { ElementRegistry } from "@/core/ElementRegistry";
+import type { ElementSelection } from "@/core/ElementSelection";
+import type { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
+import { Playable } from "@/core/Playable";
 import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { CSSProperties } from "@/types/CSSProperties";
+
+import { createFakeElement } from "../helpers/createFakeElement";
 
 interface ElementSelectionTestContext {
 	readonly selection: ElementSelection;
@@ -12,18 +18,41 @@ interface ElementSelectionTestContext {
 
 const createContext = (options: ElementAnimationOptions = {}): ElementSelectionTestContext => {
 	const keyframes: ElementKeyframe[] = [];
+	const playable: Playable = new Playable();
+	const registry: unknown = Reflect.get(playable, "animationRegistry");
 
-	const selection: ElementSelection = new ElementSelection((keyframe: ElementKeyframe): void => {
-		keyframes.push(keyframe);
-	}, options);
+	if (!(registry instanceof ElementRegistry)) {
+		throw new TypeError("Playable element registry is not available.");
+	}
+
+	const addKeyframe: ElementRegistry["addKeyframe"] = registry.addKeyframe.bind(registry);
+
+	vi.spyOn(registry, "addKeyframe").mockImplementation(
+		(elements: readonly Element[], keyframe: ElementKeyframe): readonly ElementAnimation[] => {
+			const animations: readonly ElementAnimation[] = addKeyframe(elements, keyframe);
+
+			keyframes.push(keyframe);
+
+			return animations;
+		}
+	);
 
 	return {
-		selection,
+		selection: playable.element(createFakeElement(), options),
 		keyframes
 	};
 };
 
 describe("ElementSelection", (): void => {
+	beforeEach((): void => {
+		vi.stubGlobal("Element", EventTarget);
+	});
+
+	afterEach((): void => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
 	describe("constructor", (): void => {
 		it("uses linear easing by default", (): void => {
 			const { selection, keyframes }: ElementSelectionTestContext = createContext();
@@ -93,12 +122,12 @@ describe("ElementSelection", (): void => {
 		it("supports chained declarations at absolute positions", (): void => {
 			const { selection, keyframes }: ElementSelectionTestContext = createContext();
 
-			const result: ElementSelection = selection
+			const result: ElementTimelinePoint = selection
 				.at(0, { opacity: 0 })
 				.at(5, { opacity: 1 })
 				.at(2, { opacity: 0.5 });
 
-			expect(result).toBe(selection);
+			expect(result).not.toBe(selection);
 			expect(keyframes.map((keyframe) => keyframe.time)).toEqual([0, 5000, 2000]);
 		});
 
@@ -164,12 +193,12 @@ describe("ElementSelection", (): void => {
 		it("supports chained second and millisecond declarations", (): void => {
 			const { selection, keyframes }: ElementSelectionTestContext = createContext();
 
-			const result: ElementSelection = selection
+			const result: ElementTimelinePoint = selection
 				.atMillis(500, { opacity: 0 })
 				.at(2, { opacity: 1 })
 				.atMillis(2500, { opacity: 0 });
 
-			expect(result).toBe(selection);
+			expect(result).not.toBe(selection);
 			expect(keyframes.map((keyframe) => keyframe.time)).toEqual([500, 2000, 2500]);
 		});
 
@@ -226,9 +255,9 @@ describe("ElementSelection", (): void => {
 		it("does not register empty declarations", (): void => {
 			const { selection, keyframes }: ElementSelectionTestContext = createContext();
 
-			const result: ElementSelection = selection.atMillis(5000, {});
+			const result: ElementTimelinePoint = selection.atMillis(5000, {});
 
-			expect(result).toBe(selection);
+			expect(result).not.toBe(selection);
 			expect(keyframes).toHaveLength(0);
 		});
 

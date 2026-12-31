@@ -177,7 +177,7 @@ describe("TimelinePoint", (): void => {
 				opacity: 0
 			});
 
-			expect(result).toBe(point);
+			expect(result).not.toBe(point);
 			expect(playable.duration).toBe(5);
 		});
 
@@ -190,7 +190,7 @@ describe("TimelinePoint", (): void => {
 				.element(createFakeElement(), { opacity: 0 })
 				.element(createFakeElement(), { left: 100 });
 
-			expect(result).toBe(point);
+			expect(result).not.toBe(point);
 			expect(playable.duration).toBe(5);
 		});
 
@@ -218,7 +218,7 @@ describe("TimelinePoint", (): void => {
 
 			const result: TimelinePoint = point.element(createFakeElement(), { opacity: 1 }, { easing: "step-end" });
 
-			expect(result).toBe(point);
+			expect(result).not.toBe(point);
 			expect(playable.duration).toBe(5);
 		});
 
@@ -255,7 +255,7 @@ describe("TimelinePoint", (): void => {
 
 			const result: TimelinePoint = point.element(createFakeElement(), { opacity: 0 }).call((): void => {});
 
-			expect(result).toBe(point);
+			expect(result).not.toBe(point);
 			expect(playable.duration).toBe(5);
 		});
 

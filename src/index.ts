@@ -1,5 +1,6 @@
 export { Clock } from "@/core/Clock";
 export type { ElementSelection } from "@/core/ElementSelection";
+export type { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
 export { EventEmitter } from "@/core/EventEmitter";
 export { Playable } from "@/core/Playable";
 export { Scheduler } from "@/core/Scheduler";

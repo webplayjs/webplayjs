@@ -3,6 +3,7 @@ import { Clock } from "@/core/Clock";
 import type { ElementAnimation } from "@/core/ElementAnimation";
 import { ElementRegistry } from "@/core/ElementRegistry";
 import { ElementSelection } from "@/core/ElementSelection";
+import { ElementTimelinePoint } from "@/core/ElementTimelinePoint";
 import { EventEmitter } from "@/core/EventEmitter";
 import { PlaybackCoordinator } from "@/core/PlaybackCoordinator";
 import { Scheduler } from "@/core/Scheduler";
@@ -30,19 +31,23 @@ import type { PlayOptions } from "@/interfaces/PlayOptions";
 import type { StopPlaybackContext } from "@/interfaces/StopPlaybackContext";
 import type { TimelineChildAction } from "@/interfaces/TimelineChildAction";
 import type { TimelineChildEntry } from "@/interfaces/TimelineChildEntry";
-import type { TimelineElementDeclaration } from "@/interfaces/TimelineElementDeclaration";
 import type { TimelineEntry } from "@/interfaces/TimelineEntry";
 import type { TimelineRegistrationPosition } from "@/interfaces/TimelineRegistrationPosition";
 import type { TimelineVisit } from "@/interfaces/TimelineVisit";
+import type { CSSProperties } from "@/types/CSSProperties";
 import type { EventListener } from "@/types/EventListener";
 import type { EventName } from "@/types/EventName";
 import type { LoopMode } from "@/types/LoopMode";
+import type { NormalizedCSSValue } from "@/types/NormalizedCSSValue";
 import type { TimelineAction } from "@/types/TimelineAction";
+import type { TimelineActionRegistrar } from "@/types/TimelineActionRegistrar";
 import type { TimelineCallback } from "@/types/TimelineCallback";
 import type { TimelineChildActionHandler } from "@/types/TimelineChildActionHandler";
 import type { TimelineChildCommand } from "@/types/TimelineChildCommand";
+import type { TimelineElementSelector } from "@/types/TimelineElementSelector";
 import type { TimeValue } from "@/types/TimeValue";
 import type { Unsubscribe } from "@/types/Unsubscribe";
+import { normalizeCSSProperties } from "@/utils/cssNormalization";
 import {
 	getPlaybackDuration,
 	getPlaybackElapsedTime,
@@ -61,6 +66,7 @@ const DEFAULT_LOOP_ITERATIONS: number = Infinity;
 const FIRST_ITERATION: number = 0;
 const ITERATION_INCREMENT: number = 1;
 const EMPTY_SIZE: number = 0;
+const DEFAULT_EASING: string = "linear";
 
 const NORMAL_MODE: LoopMode = "normal";
 const REVERSE_MODE: LoopMode = "reverse";
@@ -276,12 +282,9 @@ export class Playable {
 	 * @throws {Error} If selector resolution requires an unavailable document.
 	 */
 	public element(target: Element | string, options: ElementAnimationOptions = {}): ElementSelection {
-		const elements: readonly Element[] = this.selectElements(target);
-
-		return new ElementSelection((keyframe: ElementKeyframe): void => {
-			this.registerElementKeyframe(elements, keyframe);
-		}, options);
+		return this.createElementSelection(this.selectElements(target), options);
 	}
+
 	/**
 	 * Registers a temporal position within the playable.
 	 *
@@ -309,44 +312,7 @@ export class Playable {
 	 */
 	public atMillis(time: number, callback?: TimelineCallback): TimelinePoint {
 		const milliseconds: number = normalizeMillis(time);
-
-		let markerId: number | null =
-			callback === undefined
-				? this.registerTimelineAction(milliseconds, {
-						type: TimelineActionType.Marker
-					})
-				: null;
-
-		const point: TimelinePoint = new TimelinePoint(
-			this,
-			(action: TimelineAction | TimelineElementDeclaration): void => {
-				if ("target" in action) {
-					const elements: readonly Element[] = this.selectElements(action.target);
-
-					const selection: ElementSelection = new ElementSelection((keyframe: ElementKeyframe): void => {
-						if (this.registerElementKeyframe(elements, keyframe, markerId)) {
-							markerId = null;
-						}
-					}, action.options);
-
-					selection.atMillis(milliseconds, action.properties);
-
-					return;
-				}
-
-				const id: number = this.registerTimelineAction(milliseconds, action, markerId);
-
-				markerId = null;
-
-				if (
-					milliseconds === INITIAL_TIME &&
-					this.playbackState === PlaybackState.Stopped &&
-					!this.actionExecutor.isExecuting
-				) {
-					this.actionExecutor.execute(id, this);
-				}
-			}
-		);
+		const point: TimelinePoint = this.createTimelinePoint(milliseconds, callback === undefined);
 
 		if (callback !== undefined) {
 			point.call(callback);
@@ -1336,6 +1302,30 @@ export class Playable {
 		return this.animationRegistry.register(target).map((animation): Element => animation.element);
 	}
 
+	private createElementSelection(elements: readonly Element[], options: ElementAnimationOptions): ElementSelection {
+		const easing: string = options.easing ?? DEFAULT_EASING;
+
+		const selection: ElementSelection = new ElementSelection(
+			(
+				time: number,
+				value: CSSProperties | TimelineCallback | undefined,
+				keyframeOptions: ElementAnimationOptions
+			): ElementTimelinePoint => {
+				const point: ElementTimelinePoint = this.createTimelinePoint(time, value === undefined, selection);
+
+				if (typeof value === "function") {
+					point.call(value);
+				} else if (value !== undefined) {
+					this.registerElementDeclaration(elements, time, value, keyframeOptions.easing ?? easing);
+				}
+
+				return point;
+			}
+		);
+
+		return selection;
+	}
+
 	private synchronizeElementAnimations(
 		position: PlaybackPosition,
 		timestamp: number,
@@ -1415,6 +1405,30 @@ export class Playable {
 		return true;
 	}
 
+	private registerElementDeclaration(
+		elements: readonly Element[],
+		time: number,
+		properties: CSSProperties,
+		easing: string,
+		markerId: number | null = null
+	): boolean {
+		const normalized: ReadonlyMap<string, NormalizedCSSValue> = normalizeCSSProperties(properties);
+
+		if (normalized.size === EMPTY_SIZE) {
+			return false;
+		}
+
+		return this.registerElementKeyframe(
+			elements,
+			{
+				time,
+				properties: normalized,
+				easing
+			},
+			markerId
+		);
+	}
+
 	private registerTimelineAction(time: number, action: TimelineAction, markerId: number | null = null): number {
 		if (action.type === TimelineActionType.Child && !this.childPlayables.has(action.child)) {
 			throw new Error("Target playable must be a direct child.");
@@ -1470,6 +1484,56 @@ export class Playable {
 		Playable.applyDurationUpdates(updates, this);
 
 		return id;
+	}
+
+	private createTimelinePoint(
+		time: number,
+		registerMarker: boolean,
+		selection: ElementSelection
+	): ElementTimelinePoint;
+	private createTimelinePoint(time: number, registerMarker: boolean): TimelinePoint;
+	private createTimelinePoint(time: number, registerMarker: boolean, selection?: ElementSelection): TimelinePoint {
+		let markerId: number | null = registerMarker
+			? this.registerTimelineAction(time, {
+					type: TimelineActionType.Marker
+				})
+			: null;
+
+		const registerAction: TimelineActionRegistrar = (action: TimelineAction): void => {
+			const id: number = this.registerTimelineAction(time, action, markerId);
+
+			markerId = null;
+
+			if (
+				time === INITIAL_TIME &&
+				this.playbackState === PlaybackState.Stopped &&
+				!this.actionExecutor.isExecuting
+			) {
+				this.actionExecutor.execute(id, this);
+			}
+		};
+
+		const selectElement: TimelineElementSelector = (
+			target: Element | string,
+			properties: CSSProperties | undefined,
+			options: ElementAnimationOptions
+		): ElementTimelinePoint => {
+			const elements: readonly Element[] = this.selectElements(target);
+			const selected: ElementSelection = this.createElementSelection(elements, options);
+
+			if (
+				properties !== undefined &&
+				this.registerElementDeclaration(elements, time, properties, options.easing ?? DEFAULT_EASING, markerId)
+			) {
+				markerId = null;
+			}
+
+			return new ElementTimelinePoint(this, registerAction, selectElement, selected);
+		};
+
+		return selection === undefined
+			? new TimelinePoint(this, registerAction, selectElement)
+			: new ElementTimelinePoint(this, registerAction, selectElement, selection);
 	}
 
 	private update(elapsedTime?: number, timestamp?: number): void {
