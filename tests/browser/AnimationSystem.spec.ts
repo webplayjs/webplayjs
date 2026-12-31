@@ -4,6 +4,7 @@ import type { ElementAnimation } from "@/core/ElementAnimation";
 import type { ElementRegistry } from "@/core/ElementRegistry";
 import type { Playable } from "@/core/Playable";
 import type { Scheduler } from "@/core/Scheduler";
+import type { PlaybackState } from "@/enums/PlaybackState";
 
 interface CSSSample {
 	left: number;
@@ -1413,6 +1414,224 @@ test.describe("AnimationSystem", (): void => {
 			restored: true,
 			released: true,
 			preservedDuration: true,
+			schedulerStopped: true
+		});
+	});
+
+	test("preserves element and temporal contexts across fluent declarations", async ({ page }): Promise<void> => {
+		const result: {
+			duration: number;
+			samples: number[][];
+		} = await page.evaluate(
+			(): {
+				duration: number;
+				samples: number[][];
+			} => {
+				const playable: Playable = new window.temporalCore.playableClass();
+
+				const first: HTMLDivElement = document.createElement("div");
+				const second: HTMLDivElement = document.createElement("div");
+
+				first.style.opacity = "1";
+				second.style.opacity = "1";
+
+				document.body.append(first, second);
+
+				try {
+					playable
+						.element(first)
+						.at(0, { opacity: 0 })
+						.at(2, { opacity: 1 })
+						.element(second, { opacity: 0 })
+						.atMillis(4000, { opacity: 1 })
+						.at(6)
+						.atEnd()
+						.element(first, { opacity: 0 });
+
+					playable.at(8);
+
+					const samples: number[][] = [];
+
+					for (const time of [1, 2, 3, 4, 6, 7]) {
+						playable.seek(time);
+
+						samples.push([
+							Number(getComputedStyle(first).opacity),
+							Number(getComputedStyle(second).opacity)
+						]);
+					}
+
+					return {
+						duration: playable.duration,
+						samples
+					};
+				} finally {
+					playable.clear();
+
+					first.remove();
+					second.remove();
+				}
+			}
+		);
+
+		expect(result).toEqual({
+			duration: 8,
+			samples: [
+				[0.5, 0.5],
+				[1, 0],
+				[0.75, 0.5],
+				[0.5, 1],
+				[0, 1],
+				[0, 1]
+			]
+		});
+	});
+
+	test("sequences child animations using calculated timeline end references", async ({ page }): Promise<void> => {
+		const result: {
+			duration: number;
+			samples: number[][];
+		} = await page.evaluate(
+			(): {
+				duration: number;
+				samples: number[][];
+			} => {
+				const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+
+				const parent: Playable = new window.temporalCore.playableClass({ scheduler });
+				const first: Playable = new window.temporalCore.playableClass({ scheduler });
+				const second: Playable = new window.temporalCore.playableClass({ scheduler });
+
+				const firstElement: HTMLDivElement = document.createElement("div");
+				const secondElement: HTMLDivElement = document.createElement("div");
+
+				document.body.append(firstElement, secondElement);
+
+				try {
+					first.element(firstElement).at(0, { opacity: 0 }).at(2, { opacity: 1 });
+
+					second.element(secondElement).at(0, { opacity: 0 }).at(3, { opacity: 1 });
+
+					parent.addChild(first);
+					parent.addChild(second);
+
+					parent.at(0).play(first);
+					parent.atEnd().play(second);
+
+					const samples: number[][] = [];
+
+					for (const time of [1, 2, 3.5, 5, 1]) {
+						parent.seek(time);
+
+						samples.push([
+							Number(getComputedStyle(firstElement).opacity),
+							Number(getComputedStyle(secondElement).opacity)
+						]);
+					}
+
+					return {
+						duration: parent.duration,
+						samples
+					};
+				} finally {
+					parent.clear();
+					scheduler.clear();
+
+					firstElement.remove();
+					secondElement.remove();
+				}
+			}
+		);
+
+		expect(result).toEqual({
+			duration: 5,
+			samples: [
+				[0.5, 0],
+				[1, 0],
+				[1, 0.5],
+				[1, 1],
+				[0.5, 0]
+			]
+		});
+	});
+
+	test("synchronizes native animations with scheduled self playback controls", async ({ page }): Promise<void> => {
+		const result: Record<string, boolean> = await page.evaluate(async (): Promise<Record<string, boolean>> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const element: HTMLDivElement = document.createElement("div");
+
+			element.style.opacity = "1";
+
+			document.body.append(element);
+
+			const states: typeof PlaybackState = window.temporalCore.playbackState;
+
+			let executions: number = 0;
+
+			try {
+				playable.on("play", (): void => {
+					executions++;
+				});
+
+				const paused: Promise<void> = new Promise<void>((resolve): void => {
+					playable.once("pause", (): void => {
+						resolve();
+					});
+				});
+
+				playable.element(element).at(0, { opacity: 0 }).at(2, { opacity: 1 }).at(0.5).pause().at(0).play();
+
+				const started: boolean = playable.state === states.Playing;
+
+				await paused;
+				await window.temporalCore.waitForFrames();
+
+				const pausedAtPosition: boolean = playable.state === states.Paused && playable.currentTime === 0.5;
+
+				const visualPosition: boolean = Number(getComputedStyle(element).opacity) === 0.25;
+
+				playable.stop();
+
+				await window.temporalCore.waitForFrames();
+
+				const stopped: boolean = playable.state === states.Stopped && playable.currentTime === 0;
+
+				const initialVisualState: boolean = Number(getComputedStyle(element).opacity) === 0;
+
+				const stoppedWithoutRestart: boolean = executions === 1;
+
+				playable.restore();
+
+				return {
+					started,
+					pausedAtPosition,
+					visualPosition,
+					stopped,
+					initialVisualState,
+					stoppedWithoutRestart,
+					restored: Number(getComputedStyle(element).opacity) === 1,
+					effectsReleased: element.getAnimations().length === 0,
+					schedulerStopped: !scheduler.isRunning
+				};
+			} finally {
+				playable.clear();
+				scheduler.clear();
+
+				element.remove();
+			}
+		});
+
+		expect(result).toEqual({
+			started: true,
+			pausedAtPosition: true,
+			visualPosition: true,
+			stopped: true,
+			initialVisualState: true,
+			stoppedWithoutRestart: true,
+			restored: true,
+			effectsReleased: true,
 			schedulerStopped: true
 		});
 	});
