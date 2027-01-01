@@ -511,7 +511,7 @@ test.describe("AnimationSystem", (): void => {
 
 				await window.temporalCore.waitForFrames();
 
-				const reversedPosition: number = Number(nativeAnimations[0]?.currentTime);
+				const reversedPosition: number = 60000 - Number(nativeAnimations[0]?.currentTime);
 
 				return {
 					created: nativeAnimations.length === 1,
@@ -520,7 +520,11 @@ test.describe("AnimationSystem", (): void => {
 					progressed,
 					preservedPosition,
 					preservedOpacity,
-					reversed: reversedPosition < 30000 && reversedPosition > 0,
+					reversed:
+						nativeAnimations[0]?.playbackRate === 1 &&
+						nativeAnimations[0]?.effect?.getTiming().direction === "reverse" &&
+						reversedPosition < 30000 &&
+						reversedPosition > 0,
 					reused: element.getAnimations()[0] === nativeAnimations[0]
 				};
 			} finally {
@@ -1066,25 +1070,28 @@ test.describe("AnimationSystem", (): void => {
 					throw new Error("Expected a native animation.");
 				}
 
-				const initiallyForward: boolean = animation.playbackRate === 1;
+				const initiallyForward: boolean =
+					animation.playbackRate === 1 && animation.effect?.getTiming().direction === "normal";
 
 				for (let attempt: number = 0; attempt < 60; attempt++) {
-					if (animation.playbackRate === -1) {
+					if (animation.effect?.getTiming().direction === "reverse") {
 						break;
 					}
 
 					await window.temporalCore.waitForFrames();
 				}
 
-				const previousPosition: number = Number(animation.currentTime);
+				const previousPosition: number = 10000 - Number(animation.currentTime);
 
 				await window.temporalCore.waitForFrames();
 
+				const reversedPosition: number = 10000 - Number(animation.currentTime);
+
 				return {
 					initiallyForward,
-					reversed: animation.playbackRate === -1,
-					decreasing: Number(animation.currentTime) < previousPosition,
-					synchronized: Math.abs(Number(animation.currentTime) / 1000 - playable.currentTime) < 0.25,
+					reversed: animation.playbackRate === 1 && animation.effect?.getTiming().direction === "reverse",
+					decreasing: reversedPosition < previousPosition,
+					synchronized: Math.abs(reversedPosition / 1000 - playable.currentTime) < 0.25,
 					reused: element.getAnimations().at(0) === animation,
 					playing: playable.state === window.temporalCore.playbackState.Playing
 				};
@@ -1292,7 +1299,8 @@ test.describe("AnimationSystem", (): void => {
 
 				const animation: Animation | undefined = element.getAnimations().at(0);
 
-				const reversed: boolean = animation?.playbackRate === -1 && child.currentTime < 20;
+				const reversed: boolean =
+					animation?.effect?.getTiming().direction === "reverse" && child.currentTime < 20;
 
 				parent.pause();
 
@@ -1634,5 +1642,98 @@ test.describe("AnimationSystem", (): void => {
 			effectsReleased: true,
 			schedulerStopped: true
 		});
+	});
+
+	test("preserves rendered opacity beyond the last keyframe during reverse playback", async ({
+		page
+	}): Promise<void> => {
+		await page.evaluate(async (): Promise<void> => {
+			const scheduler: Scheduler = new window.temporalCore.schedulerClass();
+			const playable: Playable = new window.temporalCore.playableClass({ scheduler });
+
+			const stage: HTMLDivElement = document.createElement("div");
+			const reference: HTMLDivElement = document.createElement("div");
+			const target: HTMLDivElement = document.createElement("div");
+
+			stage.id = "reverse-regression-stage";
+			reference.id = "reverse-regression-reference";
+
+			stage.style.cssText = `
+				position: fixed;
+				top: 20px;
+				left: 20px;
+				width: 80px;
+				height: 80px;
+				background: #111111;
+			`;
+
+			reference.style.cssText = `
+				position: fixed;
+				top: 20px;
+				left: 120px;
+				width: 80px;
+				height: 80px;
+				background: #00ffff;
+			`;
+
+			target.style.cssText = `
+				width: 100%;
+				height: 100%;
+				background: #00ffff;
+				opacity: 0;
+			`;
+
+			stage.append(target);
+			document.body.append(stage, reference);
+
+			playable.element(target).at(0, { opacity: 0 }).at(4, { opacity: 0 }).at(6, { opacity: 1 });
+
+			playable.at(10);
+
+			stage.addEventListener("reverse-playback", (): void => {
+				playable.reverse();
+			});
+
+			stage.addEventListener("cleanup", (): void => {
+				playable.clear();
+				scheduler.clear();
+
+				stage.remove();
+				reference.remove();
+			});
+
+			playable.play();
+			playable.finish();
+
+			await window.temporalCore.waitForFrames();
+		});
+
+		try {
+			const expected: Buffer = await page
+				.locator("#reverse-regression-reference")
+				.screenshot({ animations: "allow", scale: "css" });
+
+			const finished: Buffer = await page
+				.locator("#reverse-regression-stage")
+				.screenshot({ animations: "allow", scale: "css" });
+
+			expect(finished.equals(expected)).toBe(true);
+
+			await page.evaluate(async (): Promise<void> => {
+				document.getElementById("reverse-regression-stage")?.dispatchEvent(new Event("reverse-playback"));
+
+				await window.temporalCore.waitForFrames();
+			});
+
+			const reversed: Buffer = await page
+				.locator("#reverse-regression-stage")
+				.screenshot({ animations: "allow", scale: "css" });
+
+			expect(reversed.equals(expected)).toBe(true);
+		} finally {
+			await page.evaluate((): void => {
+				document.getElementById("reverse-regression-stage")?.dispatchEvent(new Event("cleanup"));
+			});
+		}
 	});
 });

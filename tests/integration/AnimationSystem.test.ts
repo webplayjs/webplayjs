@@ -122,7 +122,8 @@ describe("AnimationSystem", (): void => {
 		parent.reverse();
 
 		expect(child.state).toBe(PlaybackState.Playing);
-		expect(animation.playbackRate).toBe(-1);
+		expect(animation.playbackRate).toBe(1);
+		expect(animation.effect?.getTiming().direction).toBe("reverse");
 
 		advance(context, 1000);
 
@@ -131,6 +132,7 @@ describe("AnimationSystem", (): void => {
 		expect(parent.currentTime).toBe(5);
 		expect(child.currentTime).toBe(3);
 		expect(animation.currentTime).toBe(3000);
+		expect(animation.effect?.getTiming().direction).toBe("normal");
 
 		parent.seek(1);
 

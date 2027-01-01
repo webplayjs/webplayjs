@@ -7,11 +7,14 @@ import { compileTransformKeyframes } from "@/utils/transformKeyframes";
 const INITIAL_TIME: number = 0;
 const EMPTY_SIZE: number = 0;
 const DEFAULT_EASING: string = "linear";
-const FORWARD_RATE: number = 1;
-const REVERSE_RATE: number = -1;
 
-const cancelAnimations = (animations: readonly Animation[]): void => {
-	for (const animation of animations) {
+interface NativeElementAnimation {
+	readonly animation: Animation;
+	readonly options: ElementAnimationEffect["options"];
+}
+
+const cancelAnimations = (animations: readonly NativeElementAnimation[]): void => {
+	for (const { animation } of animations) {
 		animation.cancel();
 	}
 };
@@ -138,13 +141,13 @@ export class ElementAnimation {
 			...compileTransformKeyframes(keyframes, this.durationTime)
 		];
 
-		const animations: Animation[] = [];
+		const animations: NativeElementAnimation[] = [];
 
 		try {
 			for (const effect of effects) {
 				const animation: Animation = this.element.animate(effect.keyframes, effect.options);
 
-				animations.push(animation);
+				animations.push({ animation, options: effect.options });
 
 				animation.persist();
 				animation.pause();
@@ -159,6 +162,7 @@ export class ElementAnimation {
 		cancelAnimations(this.nativeAnimations);
 
 		this.nativeAnimations = animations;
+		this.reversed = false;
 		this.dirty = false;
 
 		return true;
@@ -169,6 +173,9 @@ export class ElementAnimation {
 	 *
 	 * The reference timestamp allows playback to compensate for delayed execution
 	 * without requiring continuous synchronization.
+	 *
+	 * Reverse playback reflects each native effect's temporal interval while
+	 * retaining a positive native playback rate.
 	 *
 	 * @param position - The playback position in milliseconds.
 	 * @param timestamp - The reference timestamp in milliseconds.
@@ -182,19 +189,21 @@ export class ElementAnimation {
 
 		this.prepare(position);
 
-		const rate: number = reversed ? REVERSE_RATE : FORWARD_RATE;
-		const startTime: number = timestamp - position / rate;
+		this.setReversed(reversed);
 
-		for (const animation of this.nativeAnimations) {
-			animation.playbackRate = rate;
-			animation.currentTime = position;
-			animation.play();
-			animation.startTime = startTime;
+		for (const { animation, options } of this.nativeAnimations) {
+			const nativePosition: number = reversed ? options.delay + options.duration - position : position;
+
+			animation.currentTime = nativePosition;
+			animation.startTime = timestamp - nativePosition;
 		}
 	}
 
 	/**
 	 * Pauses native playback at a specified temporal position.
+	 *
+	 * Paused effects use their original temporal coordinates regardless of the
+	 * previous playback direction.
 	 *
 	 * @param position - The playback position in milliseconds.
 	 * @throws {RangeError} If the position is invalid.
@@ -204,10 +213,7 @@ export class ElementAnimation {
 			return;
 		}
 
-		for (const animation of this.nativeAnimations) {
-			animation.pause();
-			animation.currentTime = position;
-		}
+		this.pauseNativeAnimations(position);
 	}
 
 	/**
@@ -219,6 +225,7 @@ export class ElementAnimation {
 		cancelAnimations(this.nativeAnimations);
 
 		this.nativeAnimations = [];
+		this.reversed = false;
 		this.dirty = this.keyframesByTime.size !== EMPTY_SIZE;
 	}
 
@@ -236,12 +243,9 @@ export class ElementAnimation {
 		if (position !== undefined) {
 			this.validateTime(position);
 
-			for (const animation of this.nativeAnimations) {
-				animation.pause();
-				animation.currentTime = position;
-			}
+			this.pauseNativeAnimations(position);
 
-			for (const animation of this.nativeAnimations) {
+			for (const { animation } of this.nativeAnimations) {
 				try {
 					animation.commitStyles();
 				} catch (error) {
@@ -258,8 +262,45 @@ export class ElementAnimation {
 
 	private readonly keyframesByTime: Map<number, ElementKeyframe[]> = new Map();
 	private durationTime: number = INITIAL_TIME;
-	private nativeAnimations: Animation[] = [];
+	private nativeAnimations: NativeElementAnimation[] = [];
+	private reversed: boolean = false;
 	private dirty: boolean = false;
+
+	/**
+	 * Reflects native effect intervals only when the playback direction changes.
+	 *
+	 * @param reversed - Whether native effects advance in reverse.
+	 */
+	private setReversed(reversed: boolean): void {
+		if (this.reversed === reversed) {
+			return;
+		}
+
+		for (const { animation, options } of this.nativeAnimations) {
+			animation.effect?.updateTiming({
+				direction: reversed ? "reverse" : "normal",
+				delay: reversed ? INITIAL_TIME : options.delay,
+				endDelay: reversed ? options.delay : INITIAL_TIME,
+				fill: reversed && options.fill === "forwards" ? "backwards" : options.fill
+			});
+		}
+
+		this.reversed = reversed;
+	}
+
+	/**
+	 * Pauses existing effects in their original temporal coordinate system.
+	 *
+	 * @param position - The logical position in milliseconds.
+	 */
+	private pauseNativeAnimations(position: number): void {
+		this.setReversed(false);
+
+		for (const { animation } of this.nativeAnimations) {
+			animation.pause();
+			animation.currentTime = position;
+		}
+	}
 
 	private validateTime(time: number): void {
 		if (!Number.isFinite(time) || time < INITIAL_TIME) {
