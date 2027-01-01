@@ -83,12 +83,25 @@ export class TimelinePoint {
 	}
 
 	/**
-	 * Creates a temporal reference at the current calculated duration.
+	 * Creates a temporal reference with a one-shot callback.
 	 *
-	 * @returns A new temporal reference at the end of the owning playable.
+	 * @param time - The absolute temporal position.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference.
 	 */
-	public atEnd(): TimelinePoint {
-		return this.playable.atEnd();
+	public onceAt(time: TimeValue, callback: TimelineCallback): TimelinePoint {
+		return this.playable.onceAt(time, callback);
+	}
+
+	/**
+	 * Creates a temporal reference in milliseconds with a one-shot callback.
+	 *
+	 * @param time - The absolute temporal position in milliseconds.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference.
+	 */
+	public onceAtMillis(time: number, callback: TimelineCallback): TimelinePoint {
+		return this.playable.onceAtMillis(time, callback);
 	}
 
 	/**

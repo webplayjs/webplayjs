@@ -8,6 +8,7 @@ import { Playable } from "@/core/Playable";
 import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { CSSProperties } from "@/types/CSSProperties";
+import type { TimelineCallback } from "@/types/TimelineCallback";
 
 import { createFakeElement } from "../helpers/createFakeElement";
 
@@ -284,19 +285,41 @@ describe("ElementSelection", (): void => {
 		});
 	});
 
-	describe("atEnd", (): void => {
-		it("creates an element reference at the calculated duration", (): void => {
-			const { selection, keyframes }: ElementSelectionTestContext = createContext();
+	describe("onceAt", (): void => {
+		it("registers an initial one-shot callback and preserves the selection", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
 
-			selection.at(5, { opacity: 0 });
+			let executions: number = 0;
 
-			const point: ElementTimelinePoint = selection.atEnd();
+			const point: ElementTimelinePoint = selection.onceAt(0, (): void => {
+				executions++;
+			});
 
-			point.element(createFakeElement(), { opacity: 1 });
+			point.at(2, { opacity: 1 });
 
-			expect(point).not.toBe(selection);
+			expect(executions).toBe(1);
+			expect(playable.duration).toBe(2);
+		});
+	});
 
-			expect(keyframes.map((keyframe) => keyframe.time)).toEqual([5000, 5000]);
+	describe("onceAtMillis", (): void => {
+		it("registers callbacks at absolute millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			selection.onceAtMillis(2500, (): void => {});
+
+			expect(playable.duration).toBe(2.5);
+		});
+
+		it("rejects invalid callbacks without registering a marker", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			expect(() => selection.onceAtMillis(5000, undefined as unknown as TimelineCallback)).toThrow(TypeError);
+
+			expect(playable.duration).toBe(0);
 		});
 	});
 });

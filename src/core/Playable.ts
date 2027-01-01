@@ -323,14 +323,33 @@ export class Playable {
 	}
 
 	/**
-	 * Registers a temporal marker at the current calculated duration.
+	 * Registers a one-shot callback at an absolute temporal position.
 	 *
-	 * The resulting reference remains unchanged if the duration changes later.
+	 * Numeric values are expressed in seconds.
 	 *
-	 * @returns A new temporal reference at the end of the timeline.
+	 * @param time - The absolute temporal position.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference bound to the specified position.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
 	 */
-	public atEnd(): TimelinePoint {
-		return this.at(this.duration);
+	public onceAt(time: TimeValue, callback: TimelineCallback): TimelinePoint {
+		return this.onceAtMillis(toMillis(time), callback);
+	}
+
+	/**
+	 * Registers a one-shot callback at an absolute temporal position in milliseconds.
+	 *
+	 * @param time - The absolute temporal position in milliseconds.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference bound to the specified position.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public onceAtMillis(time: number, callback: TimelineCallback): TimelinePoint {
+		const milliseconds: number = normalizeMillis(time);
+
+		return this.createTimelinePoint(milliseconds, false).once(callback);
 	}
 
 	/**
@@ -1325,16 +1344,20 @@ export class Playable {
 		const easing: string = options.easing ?? DEFAULT_EASING;
 
 		const selection: ElementSelection = new ElementSelection(
-			this,
 			(
 				time: number,
 				value: CSSProperties | TimelineCallback | undefined,
-				keyframeOptions: ElementAnimationOptions
+				keyframeOptions: ElementAnimationOptions,
+				once: boolean
 			): ElementTimelinePoint => {
 				const point: ElementTimelinePoint = this.createTimelinePoint(time, value === undefined, selection);
 
 				if (typeof value === "function") {
-					point.call(value);
+					if (once) {
+						point.once(value);
+					} else {
+						point.call(value);
+					}
 				} else if (value !== undefined) {
 					this.registerElementDeclaration(elements, time, value, keyframeOptions.easing ?? easing);
 				}

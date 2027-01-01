@@ -896,6 +896,28 @@ describe("Playable", (): void => {
 			expect(unscheduledChild.duration).toBe(20);
 			expect(durations).toEqual([]);
 		});
+
+		it("includes sequential child playback scheduled at the calculated duration", (): void => {
+			const parent: Playable = new Playable();
+			const first: Playable = new Playable();
+			const second: Playable = new Playable();
+
+			first.at(10);
+			second.at(4);
+
+			parent.addChild(first);
+			parent.addChild(second);
+
+			parent.at(0).play(first);
+			parent.at(4).pause(first);
+			parent.at(6).play(first);
+
+			expect(parent.duration).toBe(12);
+
+			parent.at(parent.duration).play(second);
+
+			expect(parent.duration).toBe(16);
+		});
 	});
 
 	describe("events", (): void => {
@@ -6047,7 +6069,11 @@ describe("Playable", (): void => {
 			const element: Element = createFakeElement();
 			const nativeAnimation: Animation = createFakeAnimation();
 
-			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				nativeAnimation,
+				"startTime",
+				"set"
+			);
 
 			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
 
@@ -6056,7 +6082,7 @@ describe("Playable", (): void => {
 
 				playable.play();
 
-				expect(play).toHaveBeenCalledTimes(1);
+				expect(setStartTime).toHaveBeenCalledTimes(1);
 				expect(nativeAnimation.playbackRate).toBe(1);
 				expect(nativeAnimation.currentTime).toBe(0);
 
@@ -6068,7 +6094,7 @@ describe("Playable", (): void => {
 
 				playable.play();
 
-				expect(play).toHaveBeenCalledTimes(2);
+				expect(setStartTime).toHaveBeenCalledTimes(2);
 				expect(nativeAnimation.currentTime).toBe(1000);
 			} finally {
 				playable.clear();
@@ -6094,12 +6120,15 @@ describe("Playable", (): void => {
 
 				playable.reverse();
 
-				expect(nativeAnimation.playbackRate).toBe(-1);
-				expect(nativeAnimation.currentTime).toBe(2000);
+				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(nativeAnimation.effect?.getTiming().direction).toBe("reverse");
+				expect(playable.currentTime).toBe(2);
+				expect(nativeAnimation.currentTime).toBe(3000);
 
 				playable.play();
 
 				expect(nativeAnimation.playbackRate).toBe(1);
+				expect(nativeAnimation.effect?.getTiming().direction).toBe("normal");
 				expect(nativeAnimation.currentTime).toBe(2000);
 				expect(animate).toHaveBeenCalledTimes(1);
 			} finally {
@@ -6113,7 +6142,11 @@ describe("Playable", (): void => {
 			const element: Element = createFakeElement();
 			const nativeAnimation: Animation = createFakeAnimation();
 
-			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				nativeAnimation,
+				"startTime",
+				"set"
+			);
 
 			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
 
@@ -6123,7 +6156,7 @@ describe("Playable", (): void => {
 				playable.play();
 				playable.seek(3);
 
-				expect(play).toHaveBeenCalledTimes(2);
+				expect(setStartTime).toHaveBeenCalledTimes(2);
 				expect(nativeAnimation.currentTime).toBe(3000);
 				expect(nativeAnimation.playbackRate).toBe(1);
 				expect(playable.state).toBe(PlaybackState.Playing);
@@ -6138,7 +6171,11 @@ describe("Playable", (): void => {
 			const element: Element = createFakeElement();
 			const nativeAnimation: Animation = createFakeAnimation();
 
-			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				nativeAnimation,
+				"startTime",
+				"set"
+			);
 
 			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
 
@@ -6148,7 +6185,7 @@ describe("Playable", (): void => {
 				playable.play();
 				playable.play();
 
-				expect(play).toHaveBeenCalledTimes(1);
+				expect(setStartTime).toHaveBeenCalledTimes(1);
 			} finally {
 				playable.clear();
 			}
@@ -6162,7 +6199,11 @@ describe("Playable", (): void => {
 			const original: Animation = createFakeAnimation();
 			const replacement: Animation = createFakeAnimation();
 
-			const play: MockInstance<Animation["play"]> = vi.spyOn(replacement, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				replacement,
+				"startTime",
+				"set"
+			);
 
 			vi.spyOn(element, "animate").mockReturnValueOnce(original).mockReturnValueOnce(replacement);
 
@@ -6179,7 +6220,7 @@ describe("Playable", (): void => {
 
 				expect(replacement.currentTime).toBe(1000);
 				expect(replacement.playbackRate).toBe(1);
-				expect(play).toHaveBeenCalledTimes(1);
+				expect(setStartTime).toHaveBeenCalledTimes(1);
 				expect(playable.state).toBe(PlaybackState.Playing);
 			} finally {
 				playable.clear();
@@ -6229,7 +6270,11 @@ describe("Playable", (): void => {
 			const element: Element = createFakeElement();
 			const nativeAnimation: Animation = createFakeAnimation();
 
-			const play: MockInstance<Animation["play"]> = vi.spyOn(nativeAnimation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				nativeAnimation,
+				"startTime",
+				"set"
+			);
 
 			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
 
@@ -6241,12 +6286,12 @@ describe("Playable", (): void => {
 				child.play();
 
 				expect(child.state).toBe(PlaybackState.Paused);
-				expect(play).not.toHaveBeenCalled();
+				expect(setStartTime).not.toHaveBeenCalled();
 
 				parent.play();
 
 				expect(child.state).toBe(PlaybackState.Playing);
-				expect(play).toHaveBeenCalledTimes(1);
+				expect(setStartTime).toHaveBeenCalledTimes(1);
 
 				advance(context.environment, 1000);
 
@@ -6258,7 +6303,7 @@ describe("Playable", (): void => {
 				parent.play();
 
 				expect(child.state).toBe(PlaybackState.Playing);
-				expect(play).toHaveBeenCalledTimes(2);
+				expect(setStartTime).toHaveBeenCalledTimes(2);
 				expect(nativeAnimation.currentTime).toBe(1000);
 			} finally {
 				parent.clear();
@@ -6272,7 +6317,11 @@ describe("Playable", (): void => {
 			const animation: Animation = createFakeAnimation();
 
 			vi.spyOn(element, "animate").mockReturnValue(animation);
-			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				animation,
+				"startTime",
+				"set"
+			);
 
 			playable.element(element).at(2, { opacity: 1 });
 
@@ -6280,26 +6329,26 @@ describe("Playable", (): void => {
 
 			expect(animation.currentTime).toBe(0);
 			expect(animation.playbackRate).toBe(1);
-			expect(play).toHaveBeenCalledTimes(1);
+			expect(setStartTime).toHaveBeenCalledTimes(1);
 
 			advance(environment, 2000);
 
 			expect(playable.currentTime).toBe(0);
 			expect(animation.currentTime).toBe(0);
-			expect(play).toHaveBeenCalledTimes(2);
+			expect(setStartTime).toHaveBeenCalledTimes(2);
 
 			advance(environment, 2000);
 
 			expect(playable.currentTime).toBe(0);
 			expect(animation.currentTime).toBe(0);
-			expect(play).toHaveBeenCalledTimes(3);
+			expect(setStartTime).toHaveBeenCalledTimes(3);
 
 			advance(environment, 2000);
 
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(playable.currentTime).toBe(2);
 			expect(animation.currentTime).toBe(2000);
-			expect(play).toHaveBeenCalledTimes(3);
+			expect(setStartTime).toHaveBeenCalledTimes(3);
 			expect(scheduler.size).toBe(0);
 		});
 
@@ -6310,27 +6359,35 @@ describe("Playable", (): void => {
 			const animation: Animation = createFakeAnimation();
 
 			vi.spyOn(element, "animate").mockReturnValue(animation);
-			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				animation,
+				"startTime",
+				"set"
+			);
 
 			playable.element(element).at(2, { opacity: 1 });
 
 			playable.loop({ iterations: 2, mode: "reverse" });
 
-			expect(animation.currentTime).toBe(2000);
-			expect(animation.playbackRate).toBe(-1);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("reverse");
 
 			advance(environment, 2000);
 
 			expect(playable.currentTime).toBe(2);
-			expect(animation.currentTime).toBe(2000);
-			expect(animation.playbackRate).toBe(-1);
-			expect(play).toHaveBeenCalledTimes(2);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("reverse");
+			expect(setStartTime).toHaveBeenCalledTimes(2);
 
 			advance(environment, 2000);
 
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(playable.currentTime).toBe(0);
 			expect(animation.currentTime).toBe(0);
+			expect(animation.effect?.getTiming().direction).toBe("normal");
+			expect(setStartTime).toHaveBeenCalledTimes(2);
 		});
 
 		it("alternates native animation direction during ping-pong playback", (): void => {
@@ -6347,23 +6404,27 @@ describe("Playable", (): void => {
 
 			expect(animation.currentTime).toBe(0);
 			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("normal");
 
 			advance(environment, 2000);
 
 			expect(playable.currentTime).toBe(2);
-			expect(animation.currentTime).toBe(2000);
-			expect(animation.playbackRate).toBe(-1);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("reverse");
 
 			advance(environment, 2000);
 
 			expect(playable.currentTime).toBe(0);
 			expect(animation.currentTime).toBe(0);
 			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("normal");
 
 			advance(environment, 2000);
 
 			expect(playable.state).toBe(PlaybackState.Finished);
 			expect(animation.currentTime).toBe(2000);
+			expect(animation.effect?.getTiming().direction).toBe("normal");
 		});
 
 		it("compensates for delayed evaluation across native animation iterations", (): void => {
@@ -6373,7 +6434,11 @@ describe("Playable", (): void => {
 			const animation: Animation = createFakeAnimation();
 
 			vi.spyOn(element, "animate").mockReturnValue(animation);
-			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				animation,
+				"startTime",
+				"set"
+			);
 
 			playable.element(element).at(2, { opacity: 1 });
 
@@ -6387,7 +6452,7 @@ describe("Playable", (): void => {
 
 			expect(playable.state).toBe(PlaybackState.Playing);
 			expect(playable.currentTime).toBe(1.5);
-			expect(play).toHaveBeenCalledTimes(3);
+			expect(setStartTime).toHaveBeenCalledTimes(3);
 			expect(animation.currentTime).toBe(0);
 			expect(Number(animation.startTime)).toBeGreaterThanOrEqual(before - 1500);
 			expect(Number(animation.startTime)).toBeLessThanOrEqual(after - 1500);
@@ -6402,20 +6467,27 @@ describe("Playable", (): void => {
 			const animation: Animation = createFakeAnimation();
 
 			vi.spyOn(element, "animate").mockReturnValue(animation);
-			const play: MockInstance<Animation["play"]> = vi.spyOn(animation, "play");
+			const setStartTime: MockInstance<(value: Animation["startTime"]) => void> = vi.spyOn(
+				animation,
+				"startTime",
+				"set"
+			);
 
 			const positions: number[] = [];
+			const synchronizations: number[] = [];
 
 			playable.element(element).at(2, { opacity: 1 });
 
 			playable.at(0, (): void => {
 				positions.push(Number(animation.currentTime));
+				synchronizations.push(setStartTime.mock.calls.length);
 			});
 
 			positions.length = 0;
+			synchronizations.length = 0;
 
 			playable.at(1, (): void => {
-				expect(play).toHaveBeenCalledTimes(1);
+				synchronizations.push(setStartTime.mock.calls.length);
 			});
 
 			playable.loop({ iterations: 2 });
@@ -6423,7 +6495,8 @@ describe("Playable", (): void => {
 			advance(environment, 2000);
 
 			expect(positions).toEqual([0]);
-			expect(play).toHaveBeenCalledTimes(2);
+			expect(synchronizations).toEqual([1, 2]);
+			expect(setStartTime).toHaveBeenCalledTimes(2);
 
 			playable.stop();
 		});
@@ -6450,13 +6523,16 @@ describe("Playable", (): void => {
 			parent.reverse();
 
 			expect(child.currentTime).toBe(0.5);
-			expect(animation.playbackRate).toBe(-1);
+			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("reverse");
+			expect(animation.currentTime).toBe(1500);
 
 			advance(environment, 500);
 
 			expect(child.currentTime).toBe(2);
-			expect(animation.currentTime).toBe(2000);
-			expect(animation.playbackRate).toBe(-1);
+			expect(animation.currentTime).toBe(0);
+			expect(animation.playbackRate).toBe(1);
+			expect(animation.effect?.getTiming().direction).toBe("reverse");
 
 			parent.stop();
 		});
@@ -6755,57 +6831,50 @@ describe("Playable", (): void => {
 		});
 	});
 
-	describe("atEnd", (): void => {
-		it("references the initial position of an empty playable", (): void => {
-			const playable: Playable = new Playable();
+	describe("onceAt", (): void => {
+		it("preserves callback registration order and executes only once", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(10);
+			const order: string[] = [];
 
-			let executions: number = 0;
-
-			playable.atEnd().call((): void => {
-				executions++;
+			playable.at(2, (): void => {
+				order.push("first");
 			});
 
-			expect(playable.duration).toBe(0);
-			expect(executions).toBe(1);
-		});
+			playable.onceAt("2s", (): void => {
+				order.push("once");
+			});
 
-		it("preserves the referenced duration after extending the timeline", (): void => {
+			playable.at(2, (): void => {
+				order.push("last");
+			});
+
+			playable.play();
+			advance(environment, 3000);
+
+			playable.stop();
+			playable.play();
+			advance(environment, 3000);
+			playable.stop();
+
+			expect(order).toEqual(["first", "once", "last", "first", "last"]);
+		});
+	});
+
+	describe("onceAtMillis", (): void => {
+		it("includes one-shot callbacks in the calculated duration", (): void => {
 			const playable: Playable = new Playable();
 
-			playable.at(5);
+			playable.onceAtMillis(2500, (): void => {});
 
-			const point: TimelinePoint = playable.atEnd();
-
-			playable.at(10);
-
-			point.call((): void => {});
-
-			playable.clearAt(10);
-			playable.clearAt(5, { markersOnly: true });
-
-			expect(playable.duration).toBe(5);
+			expect(playable.duration).toBe(2.5);
 		});
 
-		it("supports sequential child playback using the calculated duration", (): void => {
-			const parent: Playable = new Playable();
-			const first: Playable = new Playable();
-			const second: Playable = new Playable();
+		it("rejects invalid callbacks without registering a marker", (): void => {
+			const playable: Playable = new Playable();
 
-			first.at(10);
-			second.at(4);
+			expect(() => playable.onceAtMillis(5000, undefined as unknown as TimelineCallback)).toThrow(TypeError);
 
-			parent.addChild(first);
-			parent.addChild(second);
-
-			parent.at(0).play(first);
-			parent.at(4).pause(first);
-			parent.at(6).play(first);
-
-			expect(parent.duration).toBe(12);
-
-			parent.atEnd().play(second);
-
-			expect(parent.duration).toBe(16);
+			expect(playable.duration).toBe(0);
 		});
 	});
 });

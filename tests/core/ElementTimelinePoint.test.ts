@@ -229,37 +229,33 @@ describe("ElementTimelinePoint", (): void => {
 		});
 	});
 
-	describe("atEnd", (): void => {
-		it("preserves the element selection when referencing the timeline end", (): void => {
+	describe("onceAt", (): void => {
+		it("preserves the element context when registering a one-shot callback", (): void => {
 			const playable: Playable = new Playable();
-			const element: Element = createFakeElement();
 
-			const addKeyframe: MockInstance<ElementRegistry["addKeyframe"]> = vi.spyOn(
-				ElementRegistry.prototype,
-				"addKeyframe"
-			);
+			const point: ElementTimelinePoint = playable
+				.element(createFakeElement())
+				.at(1, { opacity: 0 })
+				.onceAt(2, (): void => {})
+				.at(3, { opacity: 1 });
 
-			const point: ElementTimelinePoint = playable.element(element).at(2, { opacity: 0 });
+			expect(point).toBeDefined();
+			expect(playable.duration).toBe(3);
+		});
+	});
 
-			playable.at(5);
+	describe("onceAtMillis", (): void => {
+		it("preserves the element context at millisecond positions", (): void => {
+			const playable: Playable = new Playable();
 
-			const end: ElementTimelinePoint = point.atEnd();
+			const point: ElementTimelinePoint = playable
+				.element(createFakeElement())
+				.at(1, { opacity: 0 })
+				.onceAtMillis(2500, (): void => {})
+				.atMillis(4000, { opacity: 1 });
 
-			const callback: () => void = (): void => {};
-
-			end.call(callback);
-			end.at(8, { opacity: 1 });
-
-			expect(end).not.toBe(point);
-
-			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
-				{ action: { type: TimelineActionType.Marker } },
-				{ action: { callback } }
-			]);
-
-			expect(addKeyframe.mock.calls.map(([elements]) => elements)).toEqual([[element], [element]]);
-
-			expect(addKeyframe.mock.calls.map(([, keyframe]) => keyframe.time)).toEqual([2000, 8000]);
+			expect(point).toBeDefined();
+			expect(playable.duration).toBe(4);
 		});
 	});
 });

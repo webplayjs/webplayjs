@@ -18,6 +18,7 @@ export type { PlaybackScopeOptions } from "@/interfaces/PlaybackScopeOptions";
 export type { PlayOptions } from "@/interfaces/PlayOptions";
 export type { SchedulerEnvironment } from "@/interfaces/SchedulerEnvironment";
 export type { SchedulerOptions } from "@/interfaces/SchedulerOptions";
+export type { CSSEasing } from "@/types/CSSEasing";
 export type { CSSNumericProperty } from "@/types/CSSNumericProperty";
 export type { CSSProperties } from "@/types/CSSProperties";
 export type { EventErrorHandler } from "@/types/EventErrorHandler";

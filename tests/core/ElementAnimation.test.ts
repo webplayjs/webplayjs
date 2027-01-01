@@ -17,6 +17,9 @@ interface NativeAnimationDouble {
 	currentTime: number | null;
 	startTime: number | null;
 	playbackRate: number;
+	effect: {
+		updateTiming: Mock<AnimationEffect["updateTiming"]>;
+	};
 	persist: Mock<() => void>;
 	play: Mock<() => void>;
 	pause: Mock<() => void>;
@@ -33,6 +36,9 @@ const createNativeAnimation = (): NativeAnimationDouble => ({
 	currentTime: null,
 	startTime: null,
 	playbackRate: 1,
+	effect: {
+		updateTiming: vi.fn()
+	},
 	persist: vi.fn(),
 	play: vi.fn(),
 	pause: vi.fn(),
@@ -332,6 +338,29 @@ describe("ElementAnimation", (): void => {
 			expect(operations).toEqual(["commit", "cancel"]);
 			expect(animation.duration).toBe(0);
 			expect(animation.keyframes).toEqual([]);
+		});
+
+		it("commits the logical position after reverse playback", (): void => {
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const commit: MockInstance<Animation["commitStyles"]> = vi
+				.spyOn(nativeAnimation, "commitStyles")
+				.mockImplementation((): void => {
+					expect(nativeAnimation.currentTime).toBe(1250);
+					expect(nativeAnimation.effect?.getTiming().direction).toBe("normal");
+				});
+
+			const animation: ElementAnimation = new ElementAnimation(element);
+
+			animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			animation.playAt(1500, 3000, true);
+			animation.clear(1250);
+
+			expect(commit).toHaveBeenCalledOnce();
+			expect(animation.duration).toBe(0);
 		});
 
 		it("releases native effects when committing their styles fails", (): void => {
@@ -658,7 +687,7 @@ describe("ElementAnimation", (): void => {
 			expect(nativeAnimations[0]?.currentTime).toBe(500);
 			expect(nativeAnimations[0]?.playbackRate).toBe(1);
 			expect(nativeAnimations[0]?.startTime).toBe(500);
-			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
 		});
 
 		it("starts native playback in reverse", (): void => {
@@ -668,10 +697,37 @@ describe("ElementAnimation", (): void => {
 
 			animation.playAt(1500, 3000, true);
 
-			expect(nativeAnimations[0]?.currentTime).toBe(1500);
-			expect(nativeAnimations[0]?.playbackRate).toBe(-1);
-			expect(nativeAnimations[0]?.startTime).toBe(4500);
-			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(1);
+			expect(nativeAnimations[0]?.currentTime).toBe(500);
+			expect(nativeAnimations[0]?.playbackRate).toBe(1);
+			expect(nativeAnimations[0]?.startTime).toBe(2500);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenCalledWith({
+				direction: "reverse",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
+		});
+
+		it("positions zero-duration effects in reverse without clamping native time", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(0, normalizeCSSProperties({ opacity: 1 }));
+			animation.playAt(500, 1000, true);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(-500);
+			expect(nativeAnimations[0]?.startTime).toBe(1500);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenCalledOnce();
+
+			animation.pauseAt(0);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(0);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenLastCalledWith({
+				direction: "normal",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
 		});
 
 		it("preserves the logical start timestamp for delayed playback", (): void => {
@@ -693,7 +749,7 @@ describe("ElementAnimation", (): void => {
 			animation.playAt(1000, 2000);
 
 			expect(animate).toHaveBeenCalledTimes(1);
-			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(2);
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
 			expect(nativeAnimations[0]?.currentTime).toBe(1000);
 			expect(nativeAnimations[0]?.startTime).toBe(1000);
 		});
@@ -708,10 +764,104 @@ describe("ElementAnimation", (): void => {
 			animation.playAt(500, 2500);
 
 			expect(animate).toHaveBeenCalledTimes(1);
-			expect(nativeAnimations[0]?.play).toHaveBeenCalledTimes(3);
+			expect(nativeAnimations[0]?.play).not.toHaveBeenCalled();
 			expect(nativeAnimations[0]?.playbackRate).toBe(1);
 			expect(nativeAnimations[0]?.currentTime).toBe(500);
 			expect(nativeAnimations[0]?.startTime).toBe(2000);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenCalledTimes(2);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenLastCalledWith({
+				direction: "normal",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
+		});
+
+		it("reflects short and delayed effects while preserving their shared logical timestamp", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }), "ease-in");
+			animation.addKeyframe(5000, normalizeCSSProperties({ opacity: 0 }));
+
+			animation.playAt(7000, 10000, true);
+
+			expect(nativeAnimations).toHaveLength(2);
+			expect(nativeAnimations[0]?.currentTime).toBe(-5000);
+			expect(nativeAnimations[0]?.startTime).toBe(15000);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenCalledWith({
+				direction: "reverse",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
+			expect(nativeAnimations[1]?.currentTime).toBe(-2000);
+			expect(nativeAnimations[1]?.startTime).toBe(12000);
+			expect(nativeAnimations[1]?.effect.updateTiming).toHaveBeenCalledWith({
+				direction: "reverse",
+				delay: 0,
+				endDelay: 2000,
+				fill: "backwards"
+			});
+
+			animation.playAt(3000, 14000, true);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(-1000);
+			expect(nativeAnimations[0]?.startTime).toBe(15000);
+			expect(nativeAnimations[1]?.currentTime).toBe(2000);
+			expect(nativeAnimations[1]?.startTime).toBe(12000);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenCalledOnce();
+			expect(nativeAnimations[1]?.effect.updateTiming).toHaveBeenCalledOnce();
+
+			animation.playAt(3000, 14000);
+
+			expect(nativeAnimations[0]?.currentTime).toBe(3000);
+			expect(nativeAnimations[1]?.currentTime).toBe(3000);
+			expect(nativeAnimations[0]?.startTime).toBe(11000);
+			expect(nativeAnimations[1]?.startTime).toBe(11000);
+			expect(nativeAnimations[1]?.effect.updateTiming).toHaveBeenLastCalledWith({
+				direction: "normal",
+				delay: 2000,
+				endDelay: 0,
+				fill: "forwards"
+			});
+		});
+
+		it("applies reverse timing again after rebuilding native effects", (): void => {
+			const { animation, nativeAnimations }: NativeAnimationTestContext = createNativeContext();
+
+			animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			animation.playAt(1500, 3000, true);
+
+			animation.addKeyframe(4000, normalizeCSSProperties({ opacity: 0 }));
+			animation.playAt(3500, 5000, true);
+
+			expect(nativeAnimations[0]?.cancel).toHaveBeenCalledOnce();
+			expect(nativeAnimations[1]?.currentTime).toBe(500);
+			expect(nativeAnimations[1]?.startTime).toBe(4500);
+			expect(nativeAnimations[1]?.effect.updateTiming).toHaveBeenCalledWith({
+				direction: "reverse",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
+		});
+
+		it("tolerates a detached native effect during a direction change", (): void => {
+			const element: Element = createFakeElement();
+			const nativeAnimation: Animation = createFakeAnimation();
+
+			vi.spyOn(element, "animate").mockReturnValue(nativeAnimation);
+
+			const animation: ElementAnimation = new ElementAnimation(element);
+
+			animation.addKeyframe(2000, normalizeCSSProperties({ opacity: 1 }));
+			animation.prepare();
+			nativeAnimation.effect = null;
+
+			animation.playAt(500, 1000, true);
+
+			expect(nativeAnimation.currentTime).toBe(1500);
+			expect(nativeAnimation.startTime).toBe(-500);
 		});
 
 		it("synchronizes all native animations using the same timestamp", (): void => {
@@ -733,7 +883,7 @@ describe("ElementAnimation", (): void => {
 				expect(nativeAnimation.currentTime).toBe(500);
 				expect(nativeAnimation.startTime).toBe(1500);
 				expect(nativeAnimation.playbackRate).toBe(1);
-				expect(nativeAnimation.play).toHaveBeenCalledTimes(1);
+				expect(nativeAnimation.play).not.toHaveBeenCalled();
 			}
 		});
 
@@ -811,7 +961,13 @@ describe("ElementAnimation", (): void => {
 			animation.pauseAt(1250);
 
 			expect(nativeAnimations[0]?.currentTime).toBe(1250);
-			expect(nativeAnimations[0]?.playbackRate).toBe(-1);
+			expect(nativeAnimations[0]?.playbackRate).toBe(1);
+			expect(nativeAnimations[0]?.effect.updateTiming).toHaveBeenLastCalledWith({
+				direction: "normal",
+				delay: 0,
+				endDelay: 0,
+				fill: "both"
+			});
 			expect(nativeAnimations[0]?.pause).toHaveBeenCalledTimes(2);
 		});
 
