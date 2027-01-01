@@ -1453,7 +1453,6 @@ test.describe("AnimationSystem", (): void => {
 						.element(second, { opacity: 0 })
 						.atMillis(4000, { opacity: 1 })
 						.at(6)
-						.atEnd()
 						.element(first, { opacity: 0 });
 
 					playable.at(8);
@@ -1495,7 +1494,7 @@ test.describe("AnimationSystem", (): void => {
 		});
 	});
 
-	test("sequences child animations using calculated timeline end references", async ({ page }): Promise<void> => {
+	test("sequences child animations using the calculated timeline duration", async ({ page }): Promise<void> => {
 		const result: {
 			duration: number;
 			samples: number[][];
@@ -1524,7 +1523,7 @@ test.describe("AnimationSystem", (): void => {
 					parent.addChild(second);
 
 					parent.at(0).play(first);
-					parent.atEnd().play(second);
+					parent.at(parent.duration).play(second);
 
 					const samples: number[][] = [];
 

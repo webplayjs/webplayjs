@@ -283,20 +283,4 @@ describe("ElementSelection", (): void => {
 			expect(keyframes).toHaveLength(0);
 		});
 	});
-
-	describe("atEnd", (): void => {
-		it("creates an element reference at the calculated duration", (): void => {
-			const { selection, keyframes }: ElementSelectionTestContext = createContext();
-
-			selection.at(5, { opacity: 0 });
-
-			const point: ElementTimelinePoint = selection.atEnd();
-
-			point.element(createFakeElement(), { opacity: 1 });
-
-			expect(point).not.toBe(selection);
-
-			expect(keyframes.map((keyframe) => keyframe.time)).toEqual([5000, 5000]);
-		});
-	});
 });

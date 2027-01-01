@@ -380,29 +380,6 @@ describe("TimelinePoint", (): void => {
 		});
 	});
 
-	describe("atEnd", (): void => {
-		it("creates a reference at the current calculated duration", (): void => {
-			const playable: Playable = new Playable();
-			const point: TimelinePoint = playable.at(2);
-
-			playable.at(5);
-
-			const end: TimelinePoint = point.atEnd();
-
-			point.call(callbackA);
-			end.call(callbackB);
-
-			expect(end).not.toBe(point);
-
-			expect(getTimeline(playable).getEntriesAt(2000)).toMatchObject([{ action: { callback: callbackA } }]);
-
-			expect(getTimeline(playable).getEntriesAt(5000)).toMatchObject([
-				{ action: { type: TimelineActionType.Marker } },
-				{ action: { callback: callbackB } }
-			]);
-		});
-	});
-
 	describe("self playback controls", (): void => {
 		it("registers playback instructions without requiring a child", (): void => {
 			const playable: Playable = new Playable();

@@ -62,15 +62,4 @@ export class ElementTimelinePoint extends TimelinePoint {
 	): ElementTimelinePoint {
 		return this.selection.atMillis(time, value, options);
 	}
-
-	/**
-	 * Creates a temporal reference at the current calculated duration.
-	 *
-	 * Preserves the associated element selection.
-	 *
-	 * @returns A new element and temporal reference at the end of the timeline.
-	 */
-	public override atEnd(): ElementTimelinePoint {
-		return this.selection.atEnd();
-	}
 }

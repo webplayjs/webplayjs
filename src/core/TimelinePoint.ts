@@ -83,15 +83,6 @@ export class TimelinePoint {
 	}
 
 	/**
-	 * Creates a temporal reference at the current calculated duration.
-	 *
-	 * @returns A new temporal reference at the end of the owning playable.
-	 */
-	public atEnd(): TimelinePoint {
-		return this.playable.atEnd();
-	}
-
-	/**
 	 * Selects DOM elements at this temporal position.
 	 *
 	 * Optionally registers visual declarations for the selected elements.
