@@ -62,4 +62,14 @@ export class ElementTimelinePoint extends TimelinePoint {
 	): ElementTimelinePoint {
 		return this.selection.atMillis(time, value, options);
 	}
+
+	/** @inheritdoc */
+	public override onceAt(time: TimeValue, callback: TimelineCallback): ElementTimelinePoint {
+		return this.selection.onceAt(time, callback);
+	}
+
+	/** @inheritdoc */
+	public override onceAtMillis(time: number, callback: TimelineCallback): ElementTimelinePoint {
+		return this.selection.onceAtMillis(time, callback);
+	}
 }

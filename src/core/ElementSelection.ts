@@ -22,7 +22,8 @@ export class ElementSelection {
 		private readonly createPoint: (
 			time: number,
 			value: CSSProperties | TimelineCallback | undefined,
-			options: ElementAnimationOptions
+			options: ElementAnimationOptions,
+			once: boolean
 		) => ElementTimelinePoint
 	) {}
 
@@ -64,12 +65,53 @@ export class ElementSelection {
 		value?: CSSProperties | TimelineCallback,
 		options: ElementAnimationOptions = {}
 	): ElementTimelinePoint {
+		return this.createReference(time, value, options, false);
+	}
+
+	/**
+	 * Registers a one-shot callback while preserving the element selection.
+	 *
+	 * Numeric values are expressed in seconds.
+	 *
+	 * @param time - The absolute temporal position.
+	 * @param callback - The callback to execute once.
+	 * @returns A new element and temporal reference.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public onceAt(time: TimeValue, callback: TimelineCallback): ElementTimelinePoint {
+		return this.onceAtMillis(toMillis(time), callback);
+	}
+
+	/**
+	 * Registers a one-shot callback in milliseconds while preserving the selection.
+	 *
+	 * @param time - The absolute temporal position in milliseconds.
+	 * @param callback - The callback to execute once.
+	 * @returns A new element and temporal reference.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public onceAtMillis(time: number, callback: TimelineCallback): ElementTimelinePoint {
+		if (typeof callback !== "function") {
+			throw new TypeError("Timeline callback must be a function.");
+		}
+
+		return this.createReference(time, callback, {}, true);
+	}
+
+	private createReference(
+		time: number,
+		value: CSSProperties | TimelineCallback | undefined,
+		options: ElementAnimationOptions,
+		once: boolean
+	): ElementTimelinePoint {
 		const milliseconds: number = normalizeMillis(time);
 
 		if (milliseconds < INITIAL_TIME) {
 			throw new RangeError("Invalid element keyframe time.");
 		}
 
-		return this.createPoint(milliseconds, value, options);
+		return this.createPoint(milliseconds, value, options, once);
 	}
 }

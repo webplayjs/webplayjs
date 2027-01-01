@@ -493,4 +493,26 @@ describe("TimelinePoint", (): void => {
 			]);
 		});
 	});
+
+	describe("onceAt", (): void => {
+		it("creates an independent absolute temporal reference", (): void => {
+			const playable: Playable = new Playable();
+			const point: TimelinePoint = playable.at(1);
+
+			const next: TimelinePoint = point.onceAt(5, (): void => {});
+
+			expect(next).not.toBe(point);
+			expect(playable.duration).toBe(5);
+		});
+	});
+
+	describe("onceAtMillis", (): void => {
+		it("creates an absolute millisecond reference", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.at(1).onceAtMillis(2500, (): void => {});
+
+			expect(playable.duration).toBe(2.5);
+		});
+	});
 });

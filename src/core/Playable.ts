@@ -323,6 +323,36 @@ export class Playable {
 	}
 
 	/**
+	 * Registers a one-shot callback at an absolute temporal position.
+	 *
+	 * Numeric values are expressed in seconds.
+	 *
+	 * @param time - The absolute temporal position.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference bound to the specified position.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public onceAt(time: TimeValue, callback: TimelineCallback): TimelinePoint {
+		return this.onceAtMillis(toMillis(time), callback);
+	}
+
+	/**
+	 * Registers a one-shot callback at an absolute temporal position in milliseconds.
+	 *
+	 * @param time - The absolute temporal position in milliseconds.
+	 * @param callback - The callback to execute once.
+	 * @returns A new temporal reference bound to the specified position.
+	 * @throws {RangeError} If the temporal position is invalid.
+	 * @throws {TypeError} If the callback is not a function.
+	 */
+	public onceAtMillis(time: number, callback: TimelineCallback): TimelinePoint {
+		const milliseconds: number = normalizeMillis(time);
+
+		return this.createTimelinePoint(milliseconds, false).once(callback);
+	}
+
+	/**
 	 * Removes actions registered at an absolute temporal position.
 	 *
 	 * Numeric values are expressed in seconds.
@@ -1317,12 +1347,17 @@ export class Playable {
 			(
 				time: number,
 				value: CSSProperties | TimelineCallback | undefined,
-				keyframeOptions: ElementAnimationOptions
+				keyframeOptions: ElementAnimationOptions,
+				once: boolean
 			): ElementTimelinePoint => {
 				const point: ElementTimelinePoint = this.createTimelinePoint(time, value === undefined, selection);
 
 				if (typeof value === "function") {
-					point.call(value);
+					if (once) {
+						point.once(value);
+					} else {
+						point.call(value);
+					}
 				} else if (value !== undefined) {
 					this.registerElementDeclaration(elements, time, value, keyframeOptions.easing ?? easing);
 				}

@@ -228,4 +228,34 @@ describe("ElementTimelinePoint", (): void => {
 			expect(playable.duration).toBe(8);
 		});
 	});
+
+	describe("onceAt", (): void => {
+		it("preserves the element context when registering a one-shot callback", (): void => {
+			const playable: Playable = new Playable();
+
+			const point: ElementTimelinePoint = playable
+				.element(createFakeElement())
+				.at(1, { opacity: 0 })
+				.onceAt(2, (): void => {})
+				.at(3, { opacity: 1 });
+
+			expect(point).toBeDefined();
+			expect(playable.duration).toBe(3);
+		});
+	});
+
+	describe("onceAtMillis", (): void => {
+		it("preserves the element context at millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+
+			const point: ElementTimelinePoint = playable
+				.element(createFakeElement())
+				.at(1, { opacity: 0 })
+				.onceAtMillis(2500, (): void => {})
+				.atMillis(4000, { opacity: 1 });
+
+			expect(point).toBeDefined();
+			expect(playable.duration).toBe(4);
+		});
+	});
 });

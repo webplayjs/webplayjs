@@ -8,6 +8,7 @@ import { Playable } from "@/core/Playable";
 import type { ElementAnimationOptions } from "@/interfaces/ElementAnimationOptions";
 import type { ElementKeyframe } from "@/interfaces/ElementKeyframe";
 import type { CSSProperties } from "@/types/CSSProperties";
+import type { TimelineCallback } from "@/types/TimelineCallback";
 
 import { createFakeElement } from "../helpers/createFakeElement";
 
@@ -281,6 +282,44 @@ describe("ElementSelection", (): void => {
 
 			expect(() => selection.atMillis(time, { opacity: 0 })).toThrow(RangeError);
 			expect(keyframes).toHaveLength(0);
+		});
+	});
+
+	describe("onceAt", (): void => {
+		it("registers an initial one-shot callback and preserves the selection", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			let executions: number = 0;
+
+			const point: ElementTimelinePoint = selection.onceAt(0, (): void => {
+				executions++;
+			});
+
+			point.at(2, { opacity: 1 });
+
+			expect(executions).toBe(1);
+			expect(playable.duration).toBe(2);
+		});
+	});
+
+	describe("onceAtMillis", (): void => {
+		it("registers callbacks at absolute millisecond positions", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			selection.onceAtMillis(2500, (): void => {});
+
+			expect(playable.duration).toBe(2.5);
+		});
+
+		it("rejects invalid callbacks without registering a marker", (): void => {
+			const playable: Playable = new Playable();
+			const selection: ElementSelection = playable.element(createFakeElement());
+
+			expect(() => selection.onceAtMillis(5000, undefined as unknown as TimelineCallback)).toThrow(TypeError);
+
+			expect(playable.duration).toBe(0);
 		});
 	});
 });

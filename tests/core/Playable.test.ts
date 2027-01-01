@@ -6830,4 +6830,51 @@ describe("Playable", (): void => {
 			expect(childContext.scheduler.size).toBe(0);
 		});
 	});
+
+	describe("onceAt", (): void => {
+		it("preserves callback registration order and executes only once", (): void => {
+			const { playable, environment }: PlayableTestContext = createContext(10);
+			const order: string[] = [];
+
+			playable.at(2, (): void => {
+				order.push("first");
+			});
+
+			playable.onceAt("2s", (): void => {
+				order.push("once");
+			});
+
+			playable.at(2, (): void => {
+				order.push("last");
+			});
+
+			playable.play();
+			advance(environment, 3000);
+
+			playable.stop();
+			playable.play();
+			advance(environment, 3000);
+			playable.stop();
+
+			expect(order).toEqual(["first", "once", "last", "first", "last"]);
+		});
+	});
+
+	describe("onceAtMillis", (): void => {
+		it("includes one-shot callbacks in the calculated duration", (): void => {
+			const playable: Playable = new Playable();
+
+			playable.onceAtMillis(2500, (): void => {});
+
+			expect(playable.duration).toBe(2.5);
+		});
+
+		it("rejects invalid callbacks without registering a marker", (): void => {
+			const playable: Playable = new Playable();
+
+			expect(() => playable.onceAtMillis(5000, undefined as unknown as TimelineCallback)).toThrow(TypeError);
+
+			expect(playable.duration).toBe(0);
+		});
+	});
 });
